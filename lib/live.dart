@@ -51,7 +51,7 @@ class Live {
     _lastKey = key;
     _shown = true;
     _invoke('update', {
-      'title': '${c.name} • limit ${c.limitKmh}',
+      'title': 'Bitiş: ${c.endName} • limit ${c.limitKmh}',
       'text': text,
       'chip': chip,
       'color': color,

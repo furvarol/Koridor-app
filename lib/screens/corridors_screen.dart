@@ -64,6 +64,7 @@ class CorridorsScreen extends StatelessWidget {
                 onSelected: (v) async {
                   if (v == 'edit') await _edit(context, c);
                   if (v == 'delete') await _delete(context, c);
+                  if (v == 'restore' && context.mounted) await _restore(context, c);
                   if (v == 'reverse') {
                     final r = await tracker.addReverse(c);
                     if (context.mounted) {
@@ -72,10 +73,12 @@ class CorridorsScreen extends StatelessWidget {
                     }
                   }
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'edit', child: Text('Düzenle')),
-                  PopupMenuItem(value: 'reverse', child: Text('Ters yönünü ekle')),
-                  PopupMenuItem(value: 'delete', child: Text('Sil')),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'edit', child: Text('Düzenle')),
+                  const PopupMenuItem(value: 'reverse', child: Text('Ters yönünü ekle')),
+                  if (c.corrected)
+                    const PopupMenuItem(value: 'restore', child: Text('Resmi haline döndür')),
+                  const PopupMenuItem(value: 'delete', child: Text('Sil')),
                 ],
               ),
               onTap: () => Navigator.push(
@@ -89,14 +92,37 @@ class CorridorsScreen extends StatelessWidget {
     );
   }
 
+  static Future<List<Corridor>> _loadOfficial() async {
+    final raw = await rootBundle.loadString('koridor-verisi/ankara-izmir.json');
+    return (jsonDecode(raw) as List)
+        .map((e) => Corridor.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Tabelalara göre düzeltilmiş koridoru bakanlık verisine geri çevirir.
+  Future<void> _restore(BuildContext context, Corridor c) async {
+    String msg;
+    try {
+      final orig = (await _loadOfficial()).where((o) => o.id == c.id).firstOrNull;
+      if (orig == null) {
+        msg = 'Bu koridorun resmi verisi bulunamadı.';
+      } else {
+        await tracker.restoreOfficial(orig);
+        msg = 'Resmi haline döndürüldü: ${c.name}';
+      }
+    } catch (e) {
+      msg = 'Geri alınamadı: $e';
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
   /// APK'ya gömülü İçişleri Bakanlığı verisini (koridor-verisi/) ekler.
   Future<void> _importOfficial(BuildContext context) async {
     String msg;
     try {
-      final raw = await rootBundle.loadString('koridor-verisi/ankara-izmir.json');
-      final list = (jsonDecode(raw) as List)
-          .map((e) => Corridor.fromJson(e as Map<String, dynamic>))
-          .toList();
+      final list = await _loadOfficial();
       final n = await tracker.importCorridors(list);
       msg = n == 0
           ? 'Resmi koridorlar zaten yüklü (${list.length} koridor).'
@@ -203,7 +229,9 @@ class _VerifyBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     String d(double? v) =>
         v == null ? '?' : (v < 1000 ? '${v.round()} m' : '${(v / 1000).toStringAsFixed(1)} km');
-    final (IconData icon, Color color, String text) = switch (c.verify) {
+    final (IconData icon, Color color, String text) = c.corrected
+        ? (Icons.edit_location_alt, Colors.lightBlueAccent, 'Tabelalara göre düzeltildi')
+        : switch (c.verify) {
       'ok' => (Icons.verified, Colors.greenAccent, 'Bakanlık verisi doğrulandı'),
       'fail' => (
           Icons.error_outline,

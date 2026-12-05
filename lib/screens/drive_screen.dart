@@ -127,6 +127,8 @@ class _CorridorView extends StatelessWidget {
         children: [
           Text(c.name, style: style.titleLarge),
           Text('Limit ${c.limitKmh} km/s', style: style.bodyMedium),
+          const SizedBox(height: 8),
+          _EndBanner(name: c.endName, remainingM: t.remainingM),
           const Spacer(),
           Text('ORTALAMA', style: style.labelMedium),
           Text('${t.avgKmh.round()}',
@@ -165,6 +167,47 @@ class _CorridorView extends StatelessWidget {
 
   String _fmt(Duration d) =>
       '${d.inMinutes.toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+}
+
+/// Koridorun nerede bittiği: yolda bitiş tabelası olmadığı için belirgin gösterilir.
+/// Son 1 km'de sarı, son 500 m'de turuncu.
+class _EndBanner extends StatelessWidget {
+  final String name;
+  final double remainingM;
+  const _EndBanner({required this.name, required this.remainingM});
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme;
+    final c = remainingM <= 500
+        ? Colors.orangeAccent
+        : remainingM <= 1000
+            ? Colors.yellowAccent
+            : Colors.white70;
+    final dist = remainingM < 1000
+        ? '${(remainingM / 10).round() * 10} m'
+        : '${(remainingM / 1000).toStringAsFixed(1)} km';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.flag, color: c, size: 20),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text('Bitiş: $name',
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: style.titleSmall?.copyWith(color: c)),
+          ),
+          const SizedBox(width: 8),
+          Text(dist, style: style.titleMedium?.copyWith(color: c, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
 }
 
 /// Limit aşıldığında (ya da yaklaşıldığında) koridorun sonuna kadar
@@ -331,6 +374,10 @@ class _Controls extends StatelessWidget {
         tracker.resumeRecording();
         return;
       }
+      if (choice == 'fix') {
+        await tracker.applyCorrection(m);
+        return;
+      }
       await tracker.applyVerification(m, finish: choice == 'only');
       if (choice == 'only' || !context.mounted) return;
     }
@@ -404,6 +451,11 @@ class _VerifyDialog extends StatelessWidget {
           Text('Uzunluk: senin ${(m.recordedLenM / 1000).toStringAsFixed(1)} km, '
               'bakanlık ${(c.lengthM / 1000).toStringAsFixed(1)} km'),
           const SizedBox(height: 12),
+          if (!m.ok) ...[
+            const SizedBox(height: 8),
+            const Text('"Tabelalara göre düzelt" dersen bu koridor bundan sonra senin '
+                'işaretlediğin giriş ve çıkış tabelalarında başlayıp biter.'),
+          ],
           Text(
             m.ok
                 ? 'DOĞRULANDI (iki fark da ${Tracker.verifyToleranceM.round()} m içinde)'
@@ -417,7 +469,14 @@ class _VerifyDialog extends StatelessWidget {
         TextButton(
             onPressed: () => Navigator.pop(context, 'both'),
             child: const Text('İşaretle + elle kaydı sakla')),
-        FilledButton(onPressed: () => Navigator.pop(context, 'only'), child: const Text('İşaretle')),
+        if (m.ok)
+          FilledButton(onPressed: () => Navigator.pop(context, 'only'), child: const Text('İşaretle'))
+        else ...[
+          TextButton(onPressed: () => Navigator.pop(context, 'only'), child: const Text('Sadece işaretle')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, 'fix'),
+              child: const Text('Tabelalara göre düzelt')),
+        ],
       ],
     );
   }
