@@ -22,6 +22,9 @@ class Tracker extends ChangeNotifier {
   // Giriş, başlangıç noktasının yanı sıra izin ilk bu kadar metresinde de
   // (o noktadaki yol yönüyle) yakalanır. Resmi verideki kaymış girişler için.
   static const double entryWindowM = 1500;
+  // Girişi bundan uzak koridorlar giriş kontrolünde hiç taranmaz
+  // (giriş penceresi + kaymış resmi girişler için pay).
+  static const double entryPrefilterM = entryWindowM + 3500;
   // Bu kadar metre izden uzakta bu kadar ardışık konum: koridordan çıkılmış.
   static const double offTrackM = 250;
   static const int offTrackCount = 15;
@@ -205,6 +208,9 @@ class Tracker extends ChangeNotifier {
     if (heading == null) return;
     final now = DateTime.now();
     for (final c in corridors) {
+      // Ön eleme: girişe uzak koridorlara hiç bakma (tüm Türkiye yüklüyken
+      // her konumda yüzlerce koridorun izini taramamak için).
+      if (_fastDist(p.latitude, p.longitude, c.startLat, c.startLng) > entryPrefilterM) continue;
       if (runs.any((r) => r.corridor.id == c.id)) continue;
       final last = _lastFinished[c.id];
       if (last != null && now.difference(last) < retriggerCooldown) continue;
