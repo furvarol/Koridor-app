@@ -113,7 +113,7 @@ def main():
     ap.add_argument('--cikti', required=True, help='Üretilecek koridor JSON dosyası')
     ap.add_argument('--ham', required=True, help='Ham SpeedTunnel kayıtlarının yazılacağı dosya')
     ap.add_argument('--k', type=int, default=8, help='Her il için sorgulanacak en yakın il sayısı')
-    ap.add_argument('--bekle', type=float, default=1.5, help='İstekler arası bekleme (sn)')
+    ap.add_argument('--bekle', type=float, default=4, help='İstekler arası bekleme (sn)')
     ap.add_argument('--en-fazla', type=int, default=0, help='Deneme için en fazla rota sayısı (0 = hepsi)')
     a = ap.parse_args()
 
@@ -141,15 +141,29 @@ def main():
     tuneller, hatali = {}, []
     for n, (k1, k2) in enumerate(ciftler, 1):
         (i1, d1), (i2, d2) = merkez[k1], merkez[k2]
-        try:
-            r = istek('CreateRoute', {
-                'fromLatitude': d1['Latitude'], 'fromLongitude': d1['Longitude'],
-                'toLatitude': d2['Latitude'], 'toLongitude': d2['Longitude'],
-                'fromDistrictId': d1['Id'], 'toDistrictId': d2['Id'],
-            })
-            ts = ((r or {}).get('data') or {}).get('SpeedTunnels') or []
-        except Exception as e:
-            hatali.append(f"{i1['Name']}–{i2['Name']}: {e}")
+        form = {
+            'fromLatitude': d1['Latitude'], 'fromLongitude': d1['Longitude'],
+            'toLatitude': d2['Latitude'], 'toLongitude': d2['Longitude'],
+            'fromDistrictId': d1['Id'], 'toDistrictId': d2['Id'],
+        }
+        ts = None
+        # Site art arda çok istekte rotayı boş/başarısız döndürüyor (hız sınırı).
+        # Rota çizgisi (Coordinates) gelmediyse cevap geçersiz sayılır, beklenip tekrar denenir.
+        for deneme in range(6):
+            try:
+                r = istek('CreateRoute', form) or {}
+                data = r.get('data') or {}
+                if r.get('success') is not False and data.get('Coordinates'):
+                    ts = data.get('SpeedTunnels') or []
+                    break
+                ozet = json.dumps(r, ensure_ascii=False)[:300]
+            except Exception as e:
+                ozet = str(e)[:300]
+            bekle = min(60 * 2 ** deneme, 900)
+            print(f'  ! geçersiz cevap ({ozet}) — {bekle} sn bekleniyor', flush=True)
+            time.sleep(bekle)
+        if ts is None:
+            hatali.append(f"{i1['Name']}–{i2['Name']}")
             ts = []
         yeni = 0
         for t in ts:
