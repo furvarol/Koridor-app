@@ -5,8 +5,13 @@ koridorları döndürüyor. Bu betik her il merkezini en yakın K il merkeziyle
 eşleştirip rotaları sorgular, koridorları kimliğe göre tekilleştirir ve
 `ankara-izmir.json` ile aynı biçimde bir JSON üretir.
 
+Site saatte yalnızca ~12 rota sorgusuna izin veriyor ("Servis çağrılırken hata
+oluştu"). Bu yüzden betik ilerlemesini bir durum dosyasına yazar; sınıra
+takılınca bir saat bekler, süre dolunca durur ve sonraki çalıştırma kaldığı
+yerden devam eder. Her pencerede durum ve çıktı dosyası yazılır.
+
 Kullanım:
-  python3 topla.py --cikti turkiye.json --ham ham.json [--k 8] [--bekle 1.5]
+  python3 topla.py --durum durum.json --cikti turkiye.json [--k 8] [--sure-dk 330]
 
 Yalnızca Python standart kütüphanesi kullanılır (GitHub Actions'ta kurulum gerekmez).
 """
@@ -108,84 +113,116 @@ def donustur(t):
     }
 
 
+def kaydet(a, durum):
+    with open(a.durum, 'w', encoding='utf-8') as f:
+        json.dump(durum, f, ensure_ascii=False, separators=(',', ':'))
+    out = sorted(durum['koridorlar'].values(), key=lambda o: o['name'])
+    with open(a.cikti, 'w', encoding='utf-8') as f:
+        json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
+
+
+def rota(d1, d2):
+    """Geçerli cevapta koridor listesi, site sınırına takılınca None."""
+    try:
+        r = istek('CreateRoute', {
+            'fromLatitude': d1['Latitude'], 'fromLongitude': d1['Longitude'],
+            'toLatitude': d2['Latitude'], 'toLongitude': d2['Longitude'],
+            'fromDistrictId': d1['Id'], 'toDistrictId': d2['Id'],
+        }, deneme=2) or {}
+    except Exception as e:
+        print(f'  ! istek hatası: {str(e)[:200]}', flush=True)
+        return None
+    data = r.get('data') or {}
+    if r.get('success') is False or not data.get('Coordinates'):
+        print(f"  ! geçersiz cevap: {json.dumps(r, ensure_ascii=False)[:200]}", flush=True)
+        return None
+    return data.get('SpeedTunnels') or []
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument('--durum', required=True, help='İlerleme dosyası (okunur ve yazılır)')
     ap.add_argument('--cikti', required=True, help='Üretilecek koridor JSON dosyası')
-    ap.add_argument('--ham', required=True, help='Ham SpeedTunnel kayıtlarının yazılacağı dosya')
     ap.add_argument('--k', type=int, default=8, help='Her il için sorgulanacak en yakın il sayısı')
-    ap.add_argument('--bekle', type=float, default=4, help='İstekler arası bekleme (sn)')
-    ap.add_argument('--en-fazla', type=int, default=0, help='Deneme için en fazla rota sayısı (0 = hepsi)')
+    ap.add_argument('--bekle', type=float, default=5, help='İstekler arası bekleme (sn)')
+    ap.add_argument('--sinir-bekle', type=float, default=3600, help='Sınıra takılınca bekleme (sn)')
+    ap.add_argument('--sure-dk', type=float, default=330, help='Bu kadar dakika sonra kaydedip dur')
+    ap.add_argument('--en-fazla-deneme', type=int, default=3,
+                    help='Bir rota bu kadar pencerede başarısız olursa atlanır')
     a = ap.parse_args()
+    bitis = time.time() + a.sure_dk * 60
 
-    iller = istek('GetCities')
-    print(f'{len(iller)} il alındı.', flush=True)
-    merkez = {}
-    for il in iller:
-        ilceler = istek(f"GetDistricts?cityId={il['Id']}")
-        time.sleep(a.bekle / 3)
-        if ilceler:
-            merkez[il['Id']] = (il, merkez_ilce(il, ilceler))
-    print(f'{len(merkez)} il merkezi belirlendi.', flush=True)
+    try:
+        with open(a.durum, encoding='utf-8') as f:
+            durum = json.load(f)
+    except FileNotFoundError:
+        durum = {}
+    durum.setdefault('koridorlar', {})
+    durum.setdefault('tamam', [])
+    durum.setdefault('basarisiz', {})
 
-    konum = {k: (d['Latitude'], d['Longitude']) for k, (_, d) in merkez.items()}
+    if 'merkez' not in durum:
+        iller = istek('GetCities')
+        merkez = {}
+        for il in iller:
+            ilceler = istek(f"GetDistricts?cityId={il['Id']}")
+            time.sleep(1)
+            if ilceler:
+                d = merkez_ilce(il, ilceler)
+                merkez[str(il['Id'])] = {'il': il['Name'], **d}
+        durum['merkez'] = merkez
+        kaydet(a, durum)
+    merkez = durum['merkez']
+    print(f'{len(merkez)} il merkezi.', flush=True)
+
+    konum = {k: (d['Latitude'], d['Longitude']) for k, d in merkez.items()}
     ciftler = set()
     for k in merkez:
         yakin = sorted((x for x in merkez if x != k), key=lambda x: hav(konum[k], konum[x]))[:a.k]
         for x in yakin:
-            ciftler.add(tuple(sorted((k, x))))
-    ciftler = sorted(ciftler)
-    if a.en_fazla:
-        ciftler = ciftler[:a.en_fazla]
-    print(f'{len(ciftler)} rota sorgulanacak (K={a.k}).', flush=True)
+            ciftler.add('-'.join(sorted((k, x), key=int)))
+    tamam = set(durum['tamam'])
+    kalan = [c for c in sorted(ciftler, key=lambda c: tuple(map(int, c.split('-'))))
+             if c not in tamam and durum['basarisiz'].get(c, 0) < a.en_fazla_deneme]
+    print(f'{len(ciftler)} rota, {len(tamam)} tamam, {len(kalan)} kalan. '
+          f'Şu an {len(durum["koridorlar"])} koridor.', flush=True)
 
-    tuneller, hatali = {}, []
-    for n, (k1, k2) in enumerate(ciftler, 1):
-        (i1, d1), (i2, d2) = merkez[k1], merkez[k2]
-        form = {
-            'fromLatitude': d1['Latitude'], 'fromLongitude': d1['Longitude'],
-            'toLatitude': d2['Latitude'], 'toLongitude': d2['Longitude'],
-            'fromDistrictId': d1['Id'], 'toDistrictId': d2['Id'],
-        }
-        ts = None
-        # Site art arda çok istekte rotayı boş/başarısız döndürüyor (hız sınırı).
-        # Rota çizgisi (Coordinates) gelmediyse cevap geçersiz sayılır, beklenip tekrar denenir.
-        for deneme in range(6):
-            try:
-                r = istek('CreateRoute', form) or {}
-                data = r.get('data') or {}
-                if r.get('success') is not False and data.get('Coordinates'):
-                    ts = data.get('SpeedTunnels') or []
-                    break
-                ozet = json.dumps(r, ensure_ascii=False)[:300]
-            except Exception as e:
-                ozet = str(e)[:300]
-            bekle = min(60 * 2 ** deneme, 900)
-            print(f'  ! geçersiz cevap ({ozet}) — {bekle} sn bekleniyor', flush=True)
-            time.sleep(bekle)
+    i = 0
+    while i < len(kalan) and time.time() < bitis:
+        c = kalan[i]
+        k1, k2 = c.split('-')
+        d1, d2 = merkez[k1], merkez[k2]
+        ts = rota(d1, d2)
         if ts is None:
-            hatali.append(f"{i1['Name']}–{i2['Name']}")
-            ts = []
+            durum['basarisiz'][c] = durum['basarisiz'].get(c, 0) + 1
+            kaydet(a, durum)
+            if time.time() + a.sinir_bekle > bitis:
+                print('Sınıra takıldı, süre yetmiyor; durum kaydedildi.', flush=True)
+                break
+            print(f'Sınıra takıldı; {a.sinir_bekle / 60:.0f} dk bekleniyor.', flush=True)
+            time.sleep(a.sinir_bekle)
+            if durum['basarisiz'][c] >= a.en_fazla_deneme:
+                print(f"  {d1['il']} – {d2['il']} atlandı.", flush=True)
+                i += 1
+            continue
         yeni = 0
         for t in ts:
-            if t['id'] not in tuneller:
-                tuneller[t['id']] = t
+            kid = f"icisleri-{t['id']}"
+            if kid not in durum['koridorlar']:
+                durum['koridorlar'][kid] = donustur(t)
                 yeni += 1
-        print(f"[{n}/{len(ciftler)}] {i1['Name']} – {i2['Name']}: {len(ts)} koridor, {yeni} yeni"
-              f" (toplam {len(tuneller)})", flush=True)
+        durum['tamam'].append(c)
+        durum['basarisiz'].pop(c, None)
+        kaydet(a, durum)
+        print(f"[{len(durum['tamam'])}/{len(ciftler)}] {d1['il']} – {d2['il']}: {len(ts)} koridor, "
+              f"{yeni} yeni (toplam {len(durum['koridorlar'])})", flush=True)
+        i += 1
         time.sleep(a.bekle)
 
-    with open(a.ham, 'w', encoding='utf-8') as f:
-        json.dump(list(tuneller.values()), f, ensure_ascii=False)
-    out = sorted((donustur(t) for t in tuneller.values()), key=lambda o: o['name'])
-    with open(a.cikti, 'w', encoding='utf-8') as f:
-        json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
-
-    aktif = sum(1 for o in out if o['activity'] == 3)
-    print(f'\nBitti: {len(out)} koridor ({aktif} aktif), {len(hatali)} hatalı rota.')
-    for h in hatali:
-        print('  hata:', h)
-    if not out:
-        sys.exit('Hiç koridor alınamadı.')
+    kaydet(a, durum)
+    kalan_n = len([c for c in ciftler if c not in set(durum['tamam'])])
+    print(f"\nDurum: {len(durum['koridorlar'])} koridor, {len(durum['tamam'])}/{len(ciftler)} rota tamam, "
+          f'{kalan_n} rota kaldı.')
 
 
 if __name__ == '__main__':
