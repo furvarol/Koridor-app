@@ -30,6 +30,9 @@ class Tracker extends ChangeNotifier {
   // Aday koridor, iz üzerinde doğru yönde bu kadar gidilince onaylanır
   // (anons ve ekran ondan sonra; ortalama yine giriş anından hesaplanır).
   static const double confirmM = 200;
+  // Koridor sonuna bu mesafeler kala sesli uyarı (m). Yolda bitiş tabelası
+  // olmadığı için sürücü bitişi bunlardan anlar.
+  static const List<double> endWarningsM = [5000, 1000, 500];
 
   final FlutterTts _tts = FlutterTts();
   StreamSubscription<Position>? _sub;
@@ -281,9 +284,28 @@ class Tracker extends ChangeNotifier {
         confirmedNow.add(r);
       }
     }
+    if (r.confirmed) _maybeWarnEnd(r, p.timestamp);
     // Koridordan çıkılmış görünüyor (uzunluğun 2 katı gidildi): iptal
     if (r.distanceM > r.lengthM * 2 + 2000) {
       _drop(r, 'Koridor çıkışı bulunamadı, iptal edildi');
+    }
+  }
+
+  /// Sona 5 km / 1 km / 500 m kala bir kez anons. Onaylandığında zaten
+  /// geride kalmış eşikler sessizce atlanır.
+  void _maybeWarnEnd(CorridorRun r, DateTime now) {
+    final rem = r.remainingM;
+    for (final t in endWarningsM) {
+      if (r.endWarned.contains(t)) continue;
+      if (rem > t) continue;
+      r.endWarned.add(t);
+      // Eşiğin hemen altında değilsek (ör. koridor kısa ya da geç onaylandı) sessiz geç.
+      if (rem < t - 300) continue;
+      final dist = t >= 1000 ? '${(t / 1000).round()} kilometre' : '${t.round()} metre';
+      final avg = r.avgKmh(now).round();
+      _speak('${r.corridor.endName} bitişine $dist kaldı. Ortalama $avg.');
+      _lastWarning = DateTime.now();
+      break;
     }
   }
 
@@ -373,7 +395,13 @@ class Tracker extends ChangeNotifier {
   static const double verifyToleranceM = 200; // tabela ile resmi nokta arası
   static const double verifyMatchMaxM = 2000; // eşleşme için en fazla uzaklık
 
+  /// Tabelalar resmi uç noktalardan uzak olsa da resmi izin üzerindeyse
+  /// (bu kadar metre içinde) koridor yine eşleşir ve düzeltilebilir.
+  static const double onTrackM = 250;
+
   /// Kaydedilen giriş/çıkış tabelalarına en uygun resmi koridoru bulur.
+  /// Önce uç noktalara yakınlık, yoksa iki tabelanın da resmi izin üzerinde
+  /// (doğru sırada) olması aranır.
   VerifyMatch? findOfficialMatch() {
     final s = _recStart;
     final e = _recEnd ?? lastPos;
@@ -381,18 +409,93 @@ class Tracker extends ChangeNotifier {
     final recBearing =
         Geolocator.bearingBetween(s.latitude, s.longitude, e.latitude, e.longitude) % 360;
     VerifyMatch? best;
+    double bestScore = double.infinity;
     for (final c in corridors.where((c) => c.isOfficial)) {
       final dS = Geolocator.distanceBetween(s.latitude, s.longitude, c.startLat, c.startLng);
       final dE = Geolocator.distanceBetween(e.latitude, e.longitude, c.endLat, c.endLng);
-      if (dS > verifyMatchMaxM || dE > verifyMatchMaxM) continue;
-      final cb = Geolocator.bearingBetween(c.startLat, c.startLng, c.endLat, c.endLng) % 360;
-      if (bearingDiff(recBearing, cb) > 45) continue;
-      if (best == null || dS + dE < best.startDiffM + best.endDiffM) {
+      double? score;
+      if (dS <= verifyMatchMaxM && dE <= verifyMatchMaxM) {
+        final cb = Geolocator.bearingBetween(c.startLat, c.startLng, c.endLat, c.endLng) % 360;
+        if (bearingDiff(recBearing, cb) <= 45) score = dS + dE;
+      }
+      if (score == null) {
+        final g = _geoOf(c);
+        if (g.n >= 2) {
+          final (tS, iS) = g.nearest(s.latitude, s.longitude);
+          final (tE, iE) = g.nearest(e.latitude, e.longitude);
+          if (tS <= onTrackM && tE <= onTrackM && g.along[iE] - g.along[iS] >= 500) {
+            // Uç noktalara yakın eşleşmeler her zaman önce gelsin.
+            score = 2 * verifyMatchMaxM + tS + tE;
+          }
+        }
+      }
+      if (score != null && score < bestScore) {
+        bestScore = score;
         best = VerifyMatch(c, dS, dE, recordingLengthM, [s.latitude, s.longitude],
             [e.latitude, e.longitude]);
       }
     }
     return best;
+  }
+
+  /// Resmi koridorun giriş/çıkışını ve izini sürücünün işaretlediği tabelalara
+  /// ve sürülen yola göre değiştirir; kaydı bitirir. Geri almak için
+  /// Koridorlar ekranında "Resmi haline döndür".
+  Future<void> applyCorrection(VerifyMatch m) async {
+    await applyVerification(m);
+    final c = m.corridor;
+    final track = _thin(_recTrack.isNotEmpty ? _recTrack : [m.signStart, m.signEnd], 50);
+    if (track.isEmpty || track.first[0] != m.signStart[0] || track.first[1] != m.signStart[1]) {
+      track.insert(0, List.of(m.signStart));
+    }
+    final last = track.last;
+    if (last[0] != m.signEnd[0] || last[1] != m.signEnd[1]) track.add(List.of(m.signEnd));
+    double len = 0;
+    for (var i = 1; i < track.length; i++) {
+      len += Geolocator.distanceBetween(track[i - 1][0], track[i - 1][1], track[i][0], track[i][1]);
+    }
+    c.startLat = m.signStart[0];
+    c.startLng = m.signStart[1];
+    c.endLat = m.signEnd[0];
+    c.endLng = m.signEnd[1];
+    c.track = track;
+    c.lengthM = len;
+    c.startBearing = _startBearingOf(track, c.startLat, c.startLng, c.startBearing);
+    c.corrected = true;
+    _geo.remove(c.id);
+    _lastFinished[c.id] = DateTime.now();
+    runs.removeWhere((r) => r.corridor.id == c.id);
+    await Storage.saveCorridors(corridors);
+    _recording = false;
+    _recEnd = null;
+    status = '${c.name}: tabelalara göre düzeltildi (${(len / 1000).toStringAsFixed(1)} km)';
+    _speak('Koridor tabelalara göre düzeltildi.');
+    notifyListeners();
+  }
+
+  /// Resmi veriyle değiştirir (düzeltmeyi ve doğrulamayı geri alır).
+  Future<void> restoreOfficial(Corridor original) async {
+    final i = corridors.indexWhere((c) => c.id == original.id);
+    if (i < 0) return;
+    corridors[i] = original;
+    _geo.remove(original.id);
+    runs.removeWhere((r) => r.corridor.id == original.id);
+    await Storage.saveCorridors(corridors);
+    notifyListeners();
+  }
+
+  /// İzi en az [stepM] aralıklı noktalara seyreltir (ilk ve son nokta kalır).
+  static List<List<double>> _thin(List<List<double>> t, double stepM) {
+    if (t.length < 3) return t.map((p) => List<double>.of(p)).toList();
+    final out = [List<double>.of(t.first)];
+    for (var i = 1; i < t.length - 1; i++) {
+      final a = out.last;
+      if (Geolocator.distanceBetween(a[0], a[1], t[i][0], t[i][1]) >= stepM) {
+        out.add(List<double>.of(t[i]));
+      }
+    }
+    out.add(List<double>.of(t.last));
+    return out;
   }
 
   /// Doğrulama sonucunu resmi koridora işler. [finish] ise kaydı da bitirir
@@ -606,6 +709,8 @@ class CorridorRun {
   int offTrack = 0;
   int wrongDir = 0;
   bool confirmed = false;
+  /// Anonsu yapılmış "sona X m kaldı" eşikleri.
+  final Set<double> endWarned = {};
 
   CorridorRun(this.corridor, this.startedAt, this.offsetM, this.geo);
 

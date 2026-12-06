@@ -13,6 +13,14 @@ class Corridor {
   double lengthM; // yol boyunca ölçülen uzunluk
   List<List<double>> track; // kayıt sırasındaki iz [lat, lng]
 
+  /// Adın bitiş kısmı ("Ankara Merkez – Eskişehir Sivrihisar" → "Eskişehir Sivrihisar").
+  /// Ayraç yoksa adın tamamı.
+  String get endName {
+    final parts = name.split(RegExp(r'\s+[–-]\s*|\s*[–-]\s+'));
+    final last = parts.last.trim();
+    return parts.length > 1 && last.isNotEmpty ? last : name;
+  }
+
   // Resmi (bakanlık) koridorların sahada doğrulanması: sürücünün işaretlediği
   // giriş/çıkış tabelası konumları ile resmi giriş/çıkış arasındaki farklar.
   String? verify; // 'ok' (doğrulandı) | 'fail' (doğrulanmadı) | null (bakılmadı)
@@ -22,6 +30,8 @@ class Corridor {
   String? verifiedAt;
   List<double>? signStart; // [lat, lng]
   List<double>? signEnd;
+  /// Giriş/çıkış ve iz, sürücünün işaretlediği tabelalara göre değiştirildi.
+  bool corrected;
 
   bool get isOfficial => id.startsWith('icisleri-');
 
@@ -43,6 +53,7 @@ class Corridor {
     this.verifiedAt,
     this.signStart,
     this.signEnd,
+    this.corrected = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -63,6 +74,7 @@ class Corridor {
         if (verifiedAt != null) 'verifiedAt': verifiedAt,
         if (signStart != null) 'signStart': signStart,
         if (signEnd != null) 'signEnd': signEnd,
+        if (corrected) 'corrected': true,
       };
 
   factory Corridor.fromJson(Map<String, dynamic> j) => Corridor(
@@ -86,6 +98,7 @@ class Corridor {
         verifiedAt: j['verifiedAt'] as String?,
         signStart: _pt(j['signStart']),
         signEnd: _pt(j['signEnd']),
+        corrected: j['corrected'] == true,
       );
 
   static List<double>? _pt(Object? v) =>
