@@ -654,9 +654,16 @@ class Tracker extends ChangeNotifier {
 
   /// APK'ya gömülü resmi koridor listesini ekler; aynı kimlikli olanları atlar.
   /// Eklenen koridor sayısını döndürür.
+  /// Resmi listeden yalnızca henüz olmayan koridorları ekler. Kullanıcının
+  /// kendi kaydettiği koridorlara ve tabelaya göre düzelttiği resmi
+  /// koridorlara dokunulmaz.
+  static List<Corridor> newCorridors(List<Corridor> existing, List<Corridor> list) {
+    final ids = existing.map((c) => c.id).toSet();
+    return list.where((c) => ids.add(c.id)).toList();
+  }
+
   Future<int> importCorridors(List<Corridor> list) async {
-    final ids = corridors.map((c) => c.id).toSet();
-    final fresh = list.where((c) => !ids.contains(c.id)).toList();
+    final fresh = newCorridors(corridors, list);
     corridors.addAll(fresh);
     await Storage.saveCorridors(corridors);
     notifyListeners();
