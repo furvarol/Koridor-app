@@ -28,6 +28,14 @@ jobs:
   topla:
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    # Site saatte ~12 sorguya izin verdiği için tamamı ~30 saat sürer; bir iş en
+    # fazla 6 saat çalışabildiğinden turlar sırayla çalışır. Her tur dalın son
+    # halinden (önceki turun kaydettiği ilerlemeden) devam eder. Bitmişse tur hemen kapanır.
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        tur: [1, 2, 3, 4, 5, 6, 7]
     steps:
       # Her çalıştırma dalın en son halinden (kaydedilmiş ilerlemeden) devam eder.
       - uses: actions/checkout@v4
@@ -51,7 +59,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: koridor-gunluk
+          name: koridor-gunluk-${{ matrix.tur }}-${{ github.run_attempt }}
           path: topla.log
           if-no-files-found: ignore
 
