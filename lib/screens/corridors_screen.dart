@@ -23,7 +23,7 @@ class CorridorsScreen extends StatelessWidget {
           child: OutlinedButton.icon(
             onPressed: () => _importOfficial(context),
             icon: const Icon(Icons.download),
-            label: const Text('Ankara–İzmir resmi koridorlarını yükle'),
+            label: const Text('Tüm resmi koridorları yükle'),
           ),
         );
         if (cs.isEmpty) {
@@ -92,11 +92,27 @@ class CorridorsScreen extends StatelessWidget {
     );
   }
 
+  /// APK'ya gömülü resmi koridorlar: tüm Türkiye listesi (turkiye.json) ve
+  /// sahada denenmiş Ankara–İzmir listesi. Aynı kimlik iki dosyada da varsa
+  /// Türkiye listesindeki (daha yeni) kullanılır. Bakanlık verisinde aktif
+  /// olmadığı belirtilen koridorlar (activity != 3) alınmaz.
   static Future<List<Corridor>> _loadOfficial() async {
-    final raw = await rootBundle.loadString('koridor-verisi/ankara-izmir.json');
-    return (jsonDecode(raw) as List)
-        .map((e) => Corridor.fromJson(e as Map<String, dynamic>))
-        .toList();
+    final byId = <String, Corridor>{};
+    for (final path in ['koridor-verisi/ankara-izmir.json', 'koridor-verisi/turkiye.json']) {
+      final String raw;
+      try {
+        raw = await rootBundle.loadString(path);
+      } catch (_) {
+        continue; // dosya bu sürümde yok
+      }
+      for (final e in (jsonDecode(raw) as List).cast<Map<String, dynamic>>()) {
+        final act = e['activity'];
+        if (act != null && act != 3) continue;
+        final c = Corridor.fromJson(e);
+        byId[c.id] = c;
+      }
+    }
+    return byId.values.toList();
   }
 
   /// Tabelalara göre düzeltilmiş koridoru bakanlık verisine geri çevirir.
@@ -126,7 +142,7 @@ class CorridorsScreen extends StatelessWidget {
       final n = await tracker.importCorridors(list);
       msg = n == 0
           ? 'Resmi koridorlar zaten yüklü (${list.length} koridor).'
-          : '$n resmi koridor eklendi (iki yön).';
+          : '$n resmi koridor eklendi.';
     } catch (e) {
       msg = 'Yüklenemedi: $e';
     }
