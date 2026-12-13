@@ -1,0 +1,76 @@
+name: Resmi koridorları topla
+
+# icisleri.gov.tr'deki tüm ortalama hız koridorlarını toplar ve
+# koridor-verisi/turkiye.json olarak bu dala commit eder.
+on:
+  workflow_dispatch:
+    inputs:
+      k:
+        description: "Her il için sorgulanacak en yakın il sayısı"
+        required: false
+        default: "8"
+  # Betik değişince bu dalda kendiliğinden çalışır (workflow_dispatch
+  # yalnızca varsayılan daldaki iş akışları için tetiklenebiliyor).
+  push:
+    branches: ["claude/**"]
+    paths:
+      - koridor-verisi/topla.py
+      - .github/workflows/koridorlar.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: koridorlar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  topla:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    # Site saatte ~12 sorguya izin verdiği için tamamı ~30 saat sürer; bir iş en
+    # fazla 6 saat çalışabildiğinden turlar sırayla çalışır. Her tur dalın son
+    # halinden (önceki turun kaydettiği ilerlemeden) devam eder. Bitmişse tur hemen kapanır.
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        tur: [1, 2, 3, 4, 5, 6, 7]
+    steps:
+      # Her çalıştırma dalın en son halinden (kaydedilmiş ilerlemeden) devam eder.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Siteye erişimi dene
+        run: |
+          curl -sS -m 30 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0" \
+            -w '\nHTTP %{http_code}\n' \
+            https://www.icisleri.gov.tr/ISAYWebPart/PolGenControlPointV2/GetCities | tail -c 400
+
+      - name: Koridorları topla
+        run: |
+          mkdir -p koridor-verisi/ham
+          python3 -I koridor-verisi/topla.py --k "${{ inputs.k || '8' }}" \
+            --durum koridor-verisi/ham/durum.json \
+            --cikti koridor-verisi/turkiye.json 2>&1 | tee topla.log
+          { echo '```'; tail -n 30 topla.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: koridor-gunluk-${{ matrix.tur }}-${{ github.run_attempt }}
+          path: topla.log
+          if-no-files-found: ignore
+
+      - name: Sonucu commit et
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git add koridor-verisi/turkiye.json koridor-verisi/ham/durum.json
+          if git diff --cached --quiet; then echo "Değişiklik yok"; exit 0; fi
+          n=$(python3 -c "import json;print(len(json.load(open('koridor-verisi/turkiye.json'))))")
+          git commit -m "Resmi koridorlar güncellendi: $n koridor"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin HEAD:"${GITHUB_REF_NAME}"
