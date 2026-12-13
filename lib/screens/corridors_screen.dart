@@ -1,12 +1,11 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../main.dart';
 import '../models.dart';
+import '../official.dart';
+import 'overview_map_screen.dart';
 
 /// Kayıtlı koridorların listesi; dokununca haritada gösterir, düzenler, siler.
 class CorridorsScreen extends StatelessWidget {
@@ -20,10 +19,27 @@ class CorridorsScreen extends StatelessWidget {
         final cs = tracker.corridors;
         final importBtn = Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: OutlinedButton.icon(
-            onPressed: () => _importOfficial(context),
-            icon: const Icon(Icons.download),
-            label: const Text('Tüm resmi koridorları yükle'),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const OverviewMapScreen()),
+                  ),
+                  icon: const Icon(Icons.map),
+                  label: const Text('Haritada gör'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _importOfficial(context),
+                  icon: const Icon(Icons.download),
+                  label: const Text('Resmileri yükle'),
+                ),
+              ),
+            ],
           ),
         );
         if (cs.isEmpty) {
@@ -92,34 +108,11 @@ class CorridorsScreen extends StatelessWidget {
     );
   }
 
-  /// APK'ya gömülü resmi koridorlar: tüm Türkiye listesi (turkiye.json) ve
-  /// sahada denenmiş Ankara–İzmir listesi. Aynı kimlik iki dosyada da varsa
-  /// Türkiye listesindeki (daha yeni) kullanılır. Bakanlık verisinde aktif
-  /// olmadığı belirtilen koridorlar (activity != 3) alınmaz.
-  static Future<List<Corridor>> _loadOfficial() async {
-    final byId = <String, Corridor>{};
-    for (final path in ['koridor-verisi/ankara-izmir.json', 'koridor-verisi/turkiye.json']) {
-      final String raw;
-      try {
-        raw = await rootBundle.loadString(path);
-      } catch (_) {
-        continue; // dosya bu sürümde yok
-      }
-      for (final e in (jsonDecode(raw) as List).cast<Map<String, dynamic>>()) {
-        final act = e['activity'];
-        if (act != null && act != 3) continue;
-        final c = Corridor.fromJson(e);
-        byId[c.id] = c;
-      }
-    }
-    return byId.values.toList();
-  }
-
   /// Tabelalara göre düzeltilmiş koridoru bakanlık verisine geri çevirir.
   Future<void> _restore(BuildContext context, Corridor c) async {
     String msg;
     try {
-      final orig = (await _loadOfficial()).where((o) => o.id == c.id).firstOrNull;
+      final orig = (await loadOfficialCorridors()).where((o) => o.id == c.id).firstOrNull;
       if (orig == null) {
         msg = 'Bu koridorun resmi verisi bulunamadı.';
       } else {
@@ -138,7 +131,7 @@ class CorridorsScreen extends StatelessWidget {
   Future<void> _importOfficial(BuildContext context) async {
     String msg;
     try {
-      final list = await _loadOfficial();
+      final list = await loadOfficialCorridors();
       final n = await tracker.importCorridors(list);
       msg = n == 0
           ? 'Resmi koridorlar zaten yüklü (${list.length} koridor).'
@@ -221,6 +214,7 @@ class CorridorMapScreen extends StatelessWidget {
           TileLayer(
             urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
             userAgentPackageName: 'com.furkanvarol.koridor',
+            maxNativeZoom: 19,
           ),
           if (track.length > 1)
             PolylineLayer(polylines: [
@@ -230,6 +224,7 @@ class CorridorMapScreen extends StatelessWidget {
             Marker(point: start, child: const Icon(Icons.play_circle, color: Colors.green, size: 36)),
             Marker(point: end, child: const Icon(Icons.flag_circle, color: Colors.red, size: 36)),
           ]),
+          const OsmAttribution(),
         ],
       ),
     );
