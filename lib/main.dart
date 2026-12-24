@@ -11,6 +11,7 @@ import 'pip.dart';
 import 'screens/history_screen.dart';
 import 'screens/pip_view.dart';
 import 'tracker.dart';
+import 'ui.dart';
 
 final tracker = Tracker();
 
@@ -53,11 +54,7 @@ class KoridorApp extends StatelessWidget {
     return MaterialApp(
       title: 'Koridor',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1E6FD9),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
+      theme: K.theme(),
       home: const Home(),
     );
   }
@@ -88,8 +85,8 @@ class _HomeState extends State<Home> {
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.speed), label: 'Sürüş'),
-          NavigationDestination(icon: Icon(Icons.alt_route), label: 'Koridorlar'),
+          NavigationDestination(icon: Icon(Icons.speed_outlined), label: 'Sürüş'),
+          NavigationDestination(icon: Icon(Icons.add_road), label: 'Koridorlar'),
           NavigationDestination(icon: Icon(Icons.history), label: 'Geçmiş'),
         ],
       ),
