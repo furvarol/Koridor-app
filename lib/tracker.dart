@@ -74,6 +74,7 @@ class Tracker extends ChangeNotifier {
   double? heading; // derece
   String status = 'Hazır';
   bool running = false;
+  bool startedByCar = false;
   bool _resume = false;
   bool voiceOn = true; // sesli uyarılar açık mı
 
@@ -146,10 +147,12 @@ class Tracker extends ChangeNotifier {
 
   // ---------------- Konum akışı ----------------
 
-  Future<String?> start() async {
+  /// [byCar]: araca bağlanınca ekransız başlatıldı. O durumda uygulamayı
+  /// CarService ayakta tutar, konum paketinin bildirimi açılmaz.
+  Future<String?> start({bool byCar = false}) async {
     if (running) return null;
     var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) {
+    if (perm == LocationPermission.denied && !byCar) {
       perm = await Geolocator.requestPermission();
     }
     if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
@@ -162,7 +165,7 @@ class Tracker extends ChangeNotifier {
       accuracy: LocationAccuracy.bestForNavigation,
       distanceFilter: 3,
       intervalDuration: Duration(seconds: 1),
-      foregroundNotificationConfig: ForegroundNotificationConfig(
+      foregroundNotificationConfig: byCar ? null : ForegroundNotificationConfig(
         notificationTitle: 'Koridor aktif',
         notificationText: 'Ortalama hız koridorları izleniyor',
         enableWakeLock: true,
@@ -176,9 +179,10 @@ class Tracker extends ChangeNotifier {
       notifyListeners();
     });
     running = true;
+    startedByCar = byCar;
     status = 'Koridor bekleniyor';
     notifyListeners();
-    await _saveSetting('running', true);
+    if (!byCar) await _saveSetting('running', true);
     return null;
   }
 
@@ -203,6 +207,7 @@ class Tracker extends ChangeNotifier {
     await _sub?.cancel();
     _sub = null;
     running = false;
+    startedByCar = false;
     // Bekleme süresi konmaz: koridor içinde durdurup yeniden başlatan sürücü
     // ölçüme hemen devam edebilmeli.
     runs.clear();

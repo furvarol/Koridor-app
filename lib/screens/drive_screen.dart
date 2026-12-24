@@ -8,6 +8,7 @@ import '../models.dart';
 import '../pip.dart';
 import '../tracker.dart';
 import '../ui.dart';
+import 'car_screen.dart';
 
 /// Ana sürüş ekranı: büyük rakamlar, uyarı rengi, başlat/durdur ve koridor kaydı.
 class DriveScreen extends StatelessWidget {
@@ -143,6 +144,16 @@ class _IdleView extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => const CarScreen())),
+            icon: const Icon(Icons.directions_car_outlined),
+            label: const Text('Araca binince kendiliğinden başlat'),
           ),
         ),
       ],

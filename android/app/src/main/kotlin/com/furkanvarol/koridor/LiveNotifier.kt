@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
 
 /// Koridor içindeyken süren bildirim. Android 16+ cihazlarda "Live Update"
 /// olarak yükseltilmesi istenir: durum çubuğunda (saatin yanında) ortalama
@@ -17,7 +19,9 @@ import android.os.Bundle
 ///
 /// Android 16 API'leri (setRequestPromotedOngoing, setShortCriticalText)
 /// doğrudan çağrılmaz; platformun okuduğu extras anahtarları kullanılır.
-class LiveNotifier(private val activity: Activity) {
+///
+/// [screen]: açık ekran; takip ekransız (araçla) başladıysa null.
+class LiveNotifier(private val context: Context, private val screen: Activity?) {
     companion object {
         private const val CHANNEL_ID = "koridor_live"
         private const val NOTIF_ID = 4242
@@ -26,10 +30,40 @@ class LiveNotifier(private val activity: Activity) {
         private const val POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
     }
 
-    private val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    /// Dart tarafının "koridor/live" kanalını bağlar.
+    fun attach(messenger: BinaryMessenger) {
+        MethodChannel(messenger, "koridor/live").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    update(
+                        call.argument<String>("title") ?: "",
+                        call.argument<String>("text") ?: "",
+                        call.argument<String>("chip") ?: "",
+                        (call.argument<Number>("color") ?: 0xFF4CAF50).toInt(),
+                        call.argument<Int>("progress") ?: 0,
+                    )
+                    result.success(null)
+                }
+                "clear" -> {
+                    clear()
+                    result.success(null)
+                }
+                "requestPermission" -> {
+                    requestPermission()
+                    result.success(null)
+                }
+                "canPromote" -> result.success(canPromote())
+                "openSettings" -> result.success(openSettings())
+                else -> result.notImplemented()
+            }
+        }
+    }
 
     /// Android 13+ bildirim iznini ister (verilmemişse).
     fun requestPermission() {
+        val activity = screen ?: return
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -52,17 +86,17 @@ class LiveNotifier(private val activity: Activity) {
 
     fun update(title: String, text: String, chip: String, color: Int, progress: Int) {
         ensureChannel()
-        val intent = Intent(activity, MainActivity::class.java)
+        val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pi = PendingIntent.getActivity(
-            activity, 0, intent,
+            context, 0, intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(activity, CHANNEL_ID)
+            Notification.Builder(context, CHANNEL_ID)
         } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(activity)
+            Notification.Builder(context)
         }
         b.setSmallIcon(R.drawable.ic_stat_koridor)
             .setContentTitle(title)
@@ -100,6 +134,7 @@ class LiveNotifier(private val activity: Activity) {
 
     /// Canlı bildirim (Live Update) ayarını, yoksa uygulamanın bildirim ayarını açar.
     fun openSettings(): Boolean {
+        val activity = screen ?: return false
         val pkg = activity.packageName
         val candidates = listOf(
             Intent("android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS")
