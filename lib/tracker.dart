@@ -22,6 +22,9 @@ class Tracker extends ChangeNotifier {
   // Giriş, başlangıç noktasının yanı sıra izin ilk bu kadar metresinde de
   // (o noktadaki yol yönüyle) yakalanır. Resmi verideki kaymış girişler için.
   static const double entryWindowM = 1500;
+  // Girişi bundan uzak koridorlar giriş kontrolünde hiç taranmaz
+  // (giriş penceresi + kaymış resmi girişler için pay).
+  static const double entryPrefilterM = entryWindowM + 3500;
   // Bu kadar metre izden uzakta bu kadar ardışık konum: koridordan çıkılmış.
   static const double offTrackM = 250;
   static const int offTrackCount = 15;
@@ -205,6 +208,9 @@ class Tracker extends ChangeNotifier {
     if (heading == null) return;
     final now = DateTime.now();
     for (final c in corridors) {
+      // Ön eleme: girişe uzak koridorlara hiç bakma (tüm Türkiye yüklüyken
+      // her konumda yüzlerce koridorun izini taramamak için).
+      if (_fastDist(p.latitude, p.longitude, c.startLat, c.startLng) > entryPrefilterM) continue;
       if (runs.any((r) => r.corridor.id == c.id)) continue;
       final last = _lastFinished[c.id];
       if (last != null && now.difference(last) < retriggerCooldown) continue;
@@ -648,9 +654,16 @@ class Tracker extends ChangeNotifier {
 
   /// APK'ya gömülü resmi koridor listesini ekler; aynı kimlikli olanları atlar.
   /// Eklenen koridor sayısını döndürür.
+  /// Resmi listeden yalnızca henüz olmayan koridorları ekler. Kullanıcının
+  /// kendi kaydettiği koridorlara ve tabelaya göre düzelttiği resmi
+  /// koridorlara dokunulmaz.
+  static List<Corridor> newCorridors(List<Corridor> existing, List<Corridor> list) {
+    final ids = existing.map((c) => c.id).toSet();
+    return list.where((c) => ids.add(c.id)).toList();
+  }
+
   Future<int> importCorridors(List<Corridor> list) async {
-    final ids = corridors.map((c) => c.id).toSet();
-    final fresh = list.where((c) => !ids.contains(c.id)).toList();
+    final fresh = newCorridors(corridors, list);
     corridors.addAll(fresh);
     await Storage.saveCorridors(corridors);
     notifyListeners();
