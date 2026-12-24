@@ -8,6 +8,11 @@
     <!-- Android 16+ Live Update (durum çubuğu çipi) -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Araca (Bluetooth) bağlanınca takibin kendiliğinden başlaması -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 
     <application
         android:label="Koridor"
@@ -33,6 +38,28 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <receiver android:name=".CarReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED"/>
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED"/>
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".CarService"
+            android:exported="false"
+            android:foregroundServiceType="location"/>
+        <!-- Ana ekran widget'ı; Android Auto'nun araç widget'ları da bunu listeler -->
+        <receiver
+            android:name=".CorridorWidget"
+            android:exported="false"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/corridor_widget_info"/>
+        </receiver>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

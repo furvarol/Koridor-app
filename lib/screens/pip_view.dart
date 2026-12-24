@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../live.dart';
 import '../main.dart';
 import '../tracker.dart';
+import '../ui.dart';
 
 /// PiP penceresinde gösterilen sade görünüm: yalnızca hız.
 /// Koridordaysa ortalama hız (limite göre renkli), değilse anlık hız.
@@ -19,17 +20,14 @@ class PipView extends StatelessWidget {
         String label;
         String value;
         String? sub;
-        Color color = Colors.white;
+        Color color = K.text;
 
         switch (t.mode) {
           case TrackerMode.inCorridor when c != null:
-            final over = t.avgKmh > c.limitKmh;
-            final near = !over && t.avgKmh > c.limitKmh - 3;
-            color = over
-                ? Colors.redAccent
-                : near
-                    ? Colors.orangeAccent
-                    : Colors.greenAccent;
+            final tone = Tone.of(t.avgKmh, c.limitKmh);
+            final over = tone == Tone.over;
+            final near = tone == Tone.near;
+            color = tone.color;
             label = 'ORT • ${c.limitKmh}';
             value = '${t.avgKmh.round()}';
             sub = over || near
@@ -45,7 +43,7 @@ class PipView extends StatelessWidget {
         }
 
         return Container(
-          color: Colors.black,
+          color: K.bg,
           child: Container(
             margin: const EdgeInsets.all(4),
             decoration: BoxDecoration(
@@ -58,12 +56,11 @@ class PipView extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(label, style: const TextStyle(fontSize: 14, color: Colors.white70)),
+                  Text(label, style: const TextStyle(fontSize: 14, color: K.soft)),
                   Text(value,
-                      style: TextStyle(
-                          fontSize: 64, height: 1.05, fontWeight: FontWeight.w700, color: color)),
+                      style: K.num(72, color: color, weight: FontWeight.w700)),
                   if (sub != null)
-                    Text(sub, style: const TextStyle(fontSize: 14, color: Colors.white70)),
+                    Text(sub, style: const TextStyle(fontSize: 14, color: K.soft)),
                 ],
               ),
             ),
