@@ -4,6 +4,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'screens/corridors_screen.dart';
 import 'screens/drive_screen.dart';
+import 'car.dart';
 import 'home_widget.dart';
 import 'live.dart';
 import 'official.dart';
@@ -25,25 +26,43 @@ Future<void> main() async {
   tracker.addListener(() {
     if (awake != tracker.running) {
       awake = tracker.running;
-      WakelockPlus.toggle(enable: awake);
+      _keepScreenOn();
     }
     Pip.setAutoEnter(tracker.running);
     Live.sync(tracker); // durum çubuğu / canlı bildirim
     HomeWidget.sync(tracker); // ana ekran / Android Auto widget'ı
   });
+  // Takip ekransız (araçla) başlamış olabilir; ekran açılınca ona göre ayarla.
+  AppLifecycleListener(onResume: () {
+    _keepScreenOn();
+    Pip.resend(tracker.running);
+    Car.startIfTapped(tracker);
+  });
   runApp(const KoridorApp());
-  WidgetsBinding.instance.addPostFrameCallback((_) => _afterStart());
+  _syncOfficial();
+  await Car.init(tracker);
+  // Ekran yokken kare çizilmez, bu yüzden araçla başlatmada buraya gelinmez.
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    await Car.startIfTapped(tracker);
+    await tracker.resumeIfNeeded();
+  });
 }
 
-/// Açılıştan sonra: gömülü listedeki yeni resmi koridorlar kendiliğinden
-/// eklenir ve takip en son açık bırakıldıysa sürdürülür.
-Future<void> _afterStart() async {
+Future<void> _keepScreenOn() async {
+  try {
+    await WakelockPlus.toggle(enable: tracker.running);
+  } catch (_) {
+    // Açık ekran yok.
+  }
+}
+
+/// Gömülü listedeki yeni resmi koridorlar açılışta kendiliğinden eklenir.
+Future<void> _syncOfficial() async {
   try {
     await tracker.syncOfficial(await loadOfficialCorridors());
   } catch (_) {
     // Liste okunamazsa mevcut koridorlarla devam; elle yükleme düğmesi duruyor.
   }
-  await tracker.resumeIfNeeded();
 }
 
 class KoridorApp extends StatelessWidget {
