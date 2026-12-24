@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hız sınırı tabelası; dıştaki beyaz çizgi kırmızı zeminde de seçilmesi için -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval"><solid android:color="#FFFFFFFF"/></shape>
+    </item>
+    <item android:bottom="1.5dp" android:left="1.5dp" android:right="1.5dp" android:top="1.5dp">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFFFF"/>
+            <stroke android:width="4dp" android:color="#FFD32F2F"/>
+        </shape>
+    </item>
+</layer-list>

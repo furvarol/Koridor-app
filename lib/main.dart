@@ -3,6 +3,7 @@ import 'package:intl/date_symbol_data_local.dart';
 
 import 'screens/corridors_screen.dart';
 import 'screens/drive_screen.dart';
+import 'home_widget.dart';
 import 'live.dart';
 import 'pip.dart';
 import 'screens/history_screen.dart';
@@ -20,6 +21,7 @@ Future<void> main() async {
   tracker.addListener(() {
     Pip.setAutoEnter(tracker.running);
     Live.sync(tracker); // durum çubuğu / canlı bildirim
+    HomeWidget.sync(tracker); // ana ekran / Android Auto widget'ı
   });
   runApp(const KoridorApp());
 }
