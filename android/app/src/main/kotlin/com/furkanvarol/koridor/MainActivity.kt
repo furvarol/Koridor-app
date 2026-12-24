@@ -30,6 +30,15 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "koridor/widget").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    CorridorWidget.show(applicationContext, WidgetState.from(call))
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         val live = LiveNotifier(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "koridor/live").setMethodCallHandler { call, result ->
             when (call.method) {
@@ -56,6 +65,12 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    // Takip bu motorda çalışır; motor kapanınca widget eski hızı göstermesin.
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        CorridorWidget.show(applicationContext, null)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun isPipSupported(): Boolean =

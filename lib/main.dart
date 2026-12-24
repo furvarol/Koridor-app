@@ -4,6 +4,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'screens/corridors_screen.dart';
 import 'screens/drive_screen.dart';
+import 'home_widget.dart';
 import 'live.dart';
 import 'official.dart';
 import 'pip.dart';
@@ -27,6 +28,7 @@ Future<void> main() async {
     }
     Pip.setAutoEnter(tracker.running);
     Live.sync(tracker); // durum çubuğu / canlı bildirim
+    HomeWidget.sync(tracker); // ana ekran / Android Auto widget'ı
   });
   runApp(const KoridorApp());
   WidgetsBinding.instance.addPostFrameCallback((_) => _afterStart());
