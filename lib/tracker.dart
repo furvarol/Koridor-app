@@ -503,6 +503,15 @@ class Tracker extends ChangeNotifier {
     status = 'Son geçiş: ${c.name} — ort. ${pas.avgKmh.round()} km/s';
   }
 
+  /// Sürücü "yanlış algılama" dedi (karşı şerit, yan yol): ölçüm kayıt
+  /// bırakmadan düşer ve aynı koridor bir süre yeniden başlamaz.
+  void dismissRun(CorridorRun r) {
+    if (!runs.remove(r)) return;
+    _lastFinished[r.corridor.id] = lastPos?.timestamp ?? DateTime.now();
+    if (visibleRuns.isEmpty) status = 'Koridor bekleniyor';
+    notifyListeners();
+  }
+
   void _drop(CorridorRun r, String why) {
     runs.remove(r);
     if (!r.confirmed) return; // sessiz aday: iz bırakmadan düşer

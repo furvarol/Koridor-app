@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import '../ahead.dart';
 import '../live.dart';
 import '../main.dart';
 import '../models.dart';
@@ -10,8 +12,97 @@ import '../tracker.dart';
 import '../ui.dart';
 
 /// Ana sürüş ekranı: büyük rakamlar, uyarı rengi, başlat/durdur ve koridor kaydı.
-class DriveScreen extends StatelessWidget {
+///
+/// Koridora girişte kısa bir "Ölçüm başladı" ekranı, çıkışta geçiş özeti
+/// gösterir; ikisi de kendiliğinden kapanır.
+class DriveScreen extends StatefulWidget {
   const DriveScreen({super.key});
+
+  /// Giriş ekranının ve çıkış özetinin ekranda kalma süreleri.
+  static const entryFor = Duration(seconds: 10);
+  static const exitFor = Duration(seconds: 15);
+
+  @override
+  State<DriveScreen> createState() => _DriveScreenState();
+}
+
+class _DriveScreenState extends State<DriveScreen> {
+  /// Giriş ekranı gösterilmiş (ya da ekran açılırken zaten süren) ölçümler.
+  final Set<CorridorRun> _seen = Set.identity();
+  Passage? _lastPassage;
+  int _passageCount = 0;
+  CorridorRun? _entered;
+  Passage? _exited;
+  Timer? _entryTimer;
+  Timer? _exitTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _seen.addAll(tracker.visibleRuns);
+    _lastPassage = tracker.passages.firstOrNull;
+    _passageCount = tracker.passages.length;
+    tracker.addListener(_onTracker);
+  }
+
+  @override
+  void dispose() {
+    tracker.removeListener(_onTracker);
+    _entryTimer?.cancel();
+    _exitTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onTracker() {
+    final visible = tracker.visibleRuns;
+    for (final r in visible) {
+      if (!_seen.add(r)) continue;
+      // Ortadan girilen koridorda giriş görülmedi; "ölçüm başladı" denmez.
+      if (r.late) continue;
+      _entered = r;
+      _entryTimer?.cancel();
+      _entryTimer = Timer(DriveScreen.entryFor, () {
+        if (mounted) setState(() => _entered = null);
+      });
+    }
+    _seen.removeWhere((r) => !tracker.runs.contains(r));
+    if (_entered != null && !visible.contains(_entered)) _entered = null;
+
+    // Yeni geçiş listenin başına eklenir; silme ya da temizlemede özet çıkmaz.
+    final first = tracker.passages.firstOrNull;
+    final count = tracker.passages.length;
+    if (first != null && count == _passageCount + 1 && !identical(first, _lastPassage)) {
+      _exited = first;
+      _exitTimer?.cancel();
+      _exitTimer = Timer(DriveScreen.exitFor, () {
+        if (mounted) setState(() => _exited = null);
+      });
+    }
+    _lastPassage = first;
+    _passageCount = count;
+  }
+
+  void _undoEntry(CorridorRun r) {
+    _entryTimer?.cancel();
+    setState(() => _entered = null);
+    tracker.dismissRun(r);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('Ölçüm geri alındı: ${r.corridor.name}')));
+  }
+
+  /// İleride, sürüş yönündeki koridorlar (takip açıkken ve yön biliniyorsa).
+  List<Ahead> _ahead(Tracker t) {
+    final p = t.lastPos;
+    final h = t.heading;
+    if (!t.running || p == null || h == null) return const [];
+    return corridorsAhead(
+      t.corridors,
+      p.latitude,
+      p.longitude,
+      h,
+      skip: {for (final r in t.runs) r.corridor.id},
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -19,19 +110,37 @@ class DriveScreen extends StatelessWidget {
       animation: tracker,
       builder: (context, _) {
         final t = tracker;
+        final ahead = t.mode == TrackerMode.recording ? const <Ahead>[] : _ahead(t);
+        final entered = _entered;
+        final exited = _exited;
+        final Widget body;
+        if (t.mode == TrackerMode.recording) {
+          body = _RecordingView(t);
+        } else if (entered != null) {
+          body = _EntryView(entered, onUndo: () => _undoEntry(entered));
+        } else if (exited != null) {
+          body = _ExitView(
+            exited,
+            next: ahead.firstOrNull,
+            onClose: () {
+              _exitTimer?.cancel();
+              setState(() => _exited = null);
+            },
+          );
+        } else if (t.mode == TrackerMode.inCorridor) {
+          body = _CorridorView(t);
+        } else if (ahead.isNotEmpty && ahead.first.distanceM <= approachM && t.currentKmh >= 20) {
+          body = _ApproachView(ahead.first, currentKmh: t.currentKmh);
+        } else {
+          body = _IdleView(t, ahead);
+        }
         return Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
           child: Column(
             children: [
               _StatusBar(t),
               const SizedBox(height: 12),
-              Expanded(
-                child: switch (t.mode) {
-                  TrackerMode.inCorridor => _CorridorView(t),
-                  TrackerMode.recording => _RecordingView(t),
-                  TrackerMode.idle => _IdleView(t),
-                },
-              ),
+              Expanded(child: body),
               const SizedBox(height: 12),
               _Controls(t),
             ],
@@ -104,13 +213,15 @@ class _StatusBar extends StatelessWidget {
   }
 }
 
-/// Koridor dışında: yalnızca anlık hız ve takibin durumu.
+/// Koridor dışında: anlık hız, ilerideki koridorlar ve takibin durumu.
 class _IdleView extends StatelessWidget {
   final Tracker t;
-  const _IdleView(this.t);
+  final List<Ahead> ahead;
+  const _IdleView(this.t, this.ahead);
   @override
   Widget build(BuildContext context) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
           child: FittedBox(
@@ -126,6 +237,31 @@ class _IdleView extends StatelessWidget {
             ),
           ),
         ),
+        if (ahead.isNotEmpty) ...[
+          KCard(
+            radius: 20,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text('YOLUNDAKİ KORİDORLAR', style: K.cap())),
+                    const Text('kuş uçuşu', style: K.small),
+                  ],
+                ),
+                for (final (i, a) in ahead.indexed) ...[
+                  if (i > 0) const Divider(height: 1, color: K.line),
+                  Padding(
+                    padding: EdgeInsets.only(top: 12, bottom: i == ahead.length - 1 ? 0 : 12),
+                    child: _AheadRow(a),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         KCard(
           radius: 20,
           padding: const EdgeInsets.all(16),
@@ -135,16 +271,342 @@ class _IdleView extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  t.running
-                      ? 'Kayıtlı ${t.corridors.length} koridor izleniyor. Dokunmana gerek yok: '
-                          'koridora girince ölçüm kendiliğinden başlar ve sesle haber verir.'
-                      : 'Takibi başlat; koridora girince ortalama hız kendiliğinden hesaplanır.',
+                  !t.running
+                      ? 'Takibi başlat; koridora girince ortalama hız kendiliğinden hesaplanır.'
+                      : ahead.isNotEmpty
+                          ? 'Dokunmana gerek yok. Koridora girince ölçüm kendiliğinden başlar ve sesle haber verir.'
+                          : 'Kayıtlı ${t.corridors.length} koridor izleniyor. Dokunmana gerek yok: '
+                              'koridora girince ölçüm kendiliğinden başlar ve sesle haber verir.',
                   style: const TextStyle(fontSize: 15, height: 1.4, color: K.soft),
                 ),
               ),
             ],
           ),
         ),
+      ],
+    );
+  }
+}
+
+/// Uzaklığı kısa yazar: 800 m, 3,2 km, 27 km.
+String _distText(double m) => m < 1000
+    ? '${(m / 50).round() * 50} m'
+    : m < 10000
+        ? '${trNum(m / 1000)} km'
+        : '${(m / 1000).round()} km';
+
+class _AheadRow extends StatelessWidget {
+  final Ahead a;
+  const _AheadRow(this.a);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = a.corridor;
+    return Row(
+      children: [
+        SizedBox(
+          width: 62,
+          child: Text(_distText(a.distanceM), textAlign: TextAlign.right, style: K.num(22)),
+        ),
+        const SizedBox(width: 12),
+        LimitSign(c.limitKmh, size: 40, user: !c.isOfficial),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(c.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 15, height: 1.3, fontWeight: FontWeight.w600, color: K.text)),
+              const SizedBox(height: 2),
+              Text('${trNum(c.lengthM / 1000)} km sürer', style: K.small),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Koridor girişine az kaldı: geri sayım, limit ve o anki hız.
+class _ApproachView extends StatelessWidget {
+  final Ahead a;
+  final double currentKmh;
+  const _ApproachView(this.a, {required this.currentKmh});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = a.corridor;
+    final over = currentKmh > c.limitKmh;
+    final far = a.distanceM >= 1000;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('KORİDORA YAKLAŞIYORSUN', textAlign: TextAlign.center, style: K.cap(color: K.amber)),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    text: far ? trNum(a.distanceM / 1000) : '${(a.distanceM / 50).round() * 50}',
+                    children: [TextSpan(text: far ? ' km' : ' m', style: K.num(56, color: K.muted))],
+                  ),
+                  style: K.num(150, weight: FontWeight.w700),
+                ),
+                const Text('sonra ölçüm başlıyor', style: TextStyle(fontSize: 15, color: K.muted)),
+                const SizedBox(height: 20),
+                LimitSign(c.limitKmh, size: 120, user: !c.isOfficial),
+              ],
+            ),
+          ),
+        ),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: (1 - a.distanceM / approachM).clamp(0.0, 1.0),
+            minHeight: 8,
+            color: K.amber,
+            backgroundColor: K.surface2,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(c.name,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: K.num(28).copyWith(height: 1.1)),
+        const SizedBox(height: 4),
+        Text('${trNum(c.lengthM / 1000)} km · limitte en az ${_longDuration(timeAtLimit(c))} sürer',
+            textAlign: TextAlign.center, style: const TextStyle(fontSize: 14, color: K.muted)),
+        const SizedBox(height: 12),
+        KCard(
+          color: over ? K.amberBg : K.surface,
+          radius: 16,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            children: [
+              const Expanded(child: Text('Şu anki hızın', style: TextStyle(fontSize: 15, color: K.soft))),
+              Text('${currentKmh.round()} km/s',
+                  style: K.num(30, color: over ? K.amber : K.text, weight: FontWeight.w700)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Süreyi sözle yazar: 34 dk 51 sn, 1 sa 12 dk.
+String _longDuration(Duration d) => d.inHours > 0
+    ? '${d.inHours} sa ${d.inMinutes % 60} dk'
+    : d.inMinutes > 0
+        ? '${d.inMinutes} dk ${d.inSeconds % 60} sn'
+        : '${d.inSeconds} sn';
+
+/// Koridora girildi: kısa onay ve yanlış algılama için "Geri al".
+class _EntryView extends StatelessWidget {
+  final CorridorRun run;
+  final VoidCallback onUndo;
+  const _EntryView(this.run, {required this.onUndo});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = run.corridor;
+    final at = run.startedAt.toLocal();
+    final time = '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 112,
+                  height: 112,
+                  decoration: const BoxDecoration(color: K.green, shape: BoxShape.circle),
+                  child: const Icon(Icons.check_rounded, size: 72, color: K.bg),
+                ),
+                const SizedBox(height: 18),
+                Text('Ölçüm başladı', style: K.num(52, weight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text('$time · giriş kendiliğinden algılandı',
+                    style: const TextStyle(fontSize: 16, color: K.muted)),
+              ],
+            ),
+          ),
+        ),
+        KCard(
+          radius: 20,
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              LimitSign(c.limitKmh, size: 60, user: !c.isOfficial),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(c.name,
+                        maxLines: 2, overflow: TextOverflow.ellipsis, style: K.num(24).copyWith(height: 1.1)),
+                    const SizedBox(height: 3),
+                    Text('${trNum(run.totalM / 1000)} km · bitişi sesle haber veririm',
+                        style: const TextStyle(fontSize: 14, color: K.muted)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        KCard(
+          color: Colors.transparent,
+          border: K.line,
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text('Yanlış algılama mı? Karşı şerit ya da yan yol olabilir.',
+                    style: TextStyle(fontSize: 15, height: 1.3, color: K.soft)),
+              ),
+              const SizedBox(width: 12),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+                onPressed: onUndo,
+                child: const Text('Geri al'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Koridor bitti: ortalama, limitle karşılaştırma ve sıradaki koridor.
+class _ExitView extends StatelessWidget {
+  final Passage p;
+  final Ahead? next;
+  final VoidCallback onClose;
+  const _ExitView(this.p, {required this.next, required this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = p.withinLimit ? Tone.ok : Tone.over;
+    final diff = (p.avgKmh - p.limitKmh).abs().round();
+    final n = next;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('KORİDOR BİTTİ', style: K.cap(color: tone.color)),
+                  const SizedBox(height: 2),
+                  Text(p.corridorName,
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: K.num(28).copyWith(height: 1.1)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            KIconButton(icon: Icons.close, tooltip: 'Özeti kapat', onPressed: onClose),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: KCard(
+            color: tone.bg,
+            radius: 24,
+            padding: const EdgeInsets.all(20),
+            child: Row(
+              children: [
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('ORTALAMAN', style: K.cap(color: K.soft)),
+                        Text('${p.avgKmh.round()}', style: K.num(132, color: tone.color, weight: FontWeight.w700)),
+                        Text(
+                          diff == 0
+                              ? 'km/s · tam limitte'
+                              : 'km/s · limitin $diff ${p.withinLimit ? 'altında' : 'üstünde'}',
+                          style: const TextStyle(fontSize: 15, color: K.soft),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                LimitSign(p.limitKmh, size: 88),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(child: StatTile('Süre', fmtDuration(p.endedAt.difference(p.startedAt)))),
+            const SizedBox(width: 10),
+            Expanded(child: StatTile('Mesafe', trNum(p.distanceM / 1000), unit: 'km')),
+            const SizedBox(width: 10),
+            Expanded(child: StatTile('En yüksek', '${p.maxSpeedKmh.round()}')),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Icon(Icons.check_rounded, size: 20, color: tone.color),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                p.partial ? 'Geçmişe kaydedildi · ortadan başladı' : 'Geçmişe kaydedildi',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: tone.color),
+              ),
+            ),
+          ],
+        ),
+        if (n != null) ...[
+          const SizedBox(height: 12),
+          KCard(
+            color: Colors.transparent,
+            border: K.line,
+            radius: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Row(
+              children: [
+                LimitSign(n.corridor.limitKmh, size: 44, user: !n.corridor.isOfficial),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('SIRADAKİ · ${_distText(n.distanceM).toUpperCase()} SONRA', style: K.cap()),
+                      const SizedBox(height: 2),
+                      Text(n.corridor.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: K.text)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }
