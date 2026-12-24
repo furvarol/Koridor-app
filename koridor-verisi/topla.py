@@ -113,15 +113,28 @@ def donustur(t):
     }
 
 
+# Bakanlık verisinde yönü ters gelen koridorlar (ad Çeltikçi→Bucak, uçlar Bucak→Çeltikçi).
+TERS = {1360}
+
+
 def duzelt(o):
     """Bozuk bakanlık kayıtları: iz uçlar arası mesafeden kısaysa (ör. 2084: iz 7 m,
     uçlar 609 m) iz düz çizgiye çevrilir; 100 m'den kısa koridorlar alınmaz."""
+    if o.get('sourceId') in TERS:
+        o = {**o, 'startLat': o['endLat'], 'startLng': o['endLng'], 'endLat': o['startLat'],
+             'endLng': o['startLng'], 'track': o['track'][::-1]}
+        tr = o['track']
+        o['startBearing'] = round(bearing(tuple(tr[0]), tuple(tr[min(3, len(tr) - 1)])), 1)
     s, e = (o['startLat'], o['startLng']), (o['endLat'], o['endLng'])
     d = hav(s, e)
     if max(d, o['lengthM']) < 100:
         return None
     if o['lengthM'] < 0.8 * d:
         o = {**o, 'track': [list(s), list(e)], 'lengthM': round(d), 'startBearing': round(bearing(s, e), 1)}
+    # İz resmi uzunluktan çok farklıysa (ör. iz otoyolda, koridor eski yolda) işaretle;
+    # uygulama bu koridorlarda izden sapmaya daha toleranslı olabilir.
+    r = (o.get('officialLengthKm') or 0) * 1000
+    o = {**o, 'izSuphe': r >= 3000 and abs(o['lengthM'] - r) > max(0.08 * r, 1500)}
     return o
 
 
