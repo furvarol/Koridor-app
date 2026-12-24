@@ -147,6 +147,10 @@ def main():
     ap.add_argument('--bekle', type=float, default=5, help='İstekler arası bekleme (sn)')
     ap.add_argument('--sinir-bekle', type=float, default=3600, help='Sınıra takılınca bekleme (sn)')
     ap.add_argument('--sure-dk', type=float, default=330, help='Bu kadar dakika sonra kaydedip dur')
+    ap.add_argument('--mod', choices=['il', 'ilce'], default='il',
+                    help='il: il merkezleri arası; ilce: il merkezinden ilçelere')
+    ap.add_argument('--min-km', type=float, default=8, help='ilce modunda merkeze bundan yakın ilçeler atlanır')
+    ap.add_argument('--oncelik', default='', help='Önce taranacak iller, virgülle (ilce modu)')
     ap.add_argument('--en-fazla-deneme', type=int, default=3,
                     help='Bir rota bu kadar pencerede başarısız olursa atlanır')
     a = ap.parse_args()
@@ -157,6 +161,12 @@ def main():
             durum = json.load(f)
     except FileNotFoundError:
         durum = {}
+        # Yeni bir tarama, var olan çıktının üzerine ekler (ör. ilçe taraması).
+        try:
+            with open(a.cikti, encoding='utf-8') as f:
+                durum['koridorlar'] = {o['id']: o for o in json.load(f)}
+        except FileNotFoundError:
+            pass
     durum.setdefault('koridorlar', {})
     durum.setdefault('tamam', [])
     durum.setdefault('basarisiz', {})
@@ -164,25 +174,45 @@ def main():
     if 'merkez' not in durum:
         iller = istek('GetCities')
         merkez = {}
+        ilce = {}
         for il in iller:
             ilceler = istek(f"GetDistricts?cityId={il['Id']}")
             time.sleep(1)
             if ilceler:
                 d = merkez_ilce(il, ilceler)
                 merkez[str(il['Id'])] = {'il': il['Name'], **d}
+                for x in ilceler:
+                    if x['Id'] != d['Id']:
+                        ilce[f"d{x['Id']}"] = {'il': f"{il['Name']} {x['Name']}", 'ilId': str(il['Id']), **x}
         durum['merkez'] = merkez
+        if a.mod == 'ilce':
+            durum['ilce'] = ilce
         kaydet(a, durum)
     merkez = durum['merkez']
     print(f'{len(merkez)} il merkezi.', flush=True)
 
-    konum = {k: (d['Latitude'], d['Longitude']) for k, d in merkez.items()}
+    nokta = dict(merkez)
     ciftler = set()
-    for k in merkez:
-        yakin = sorted((x for x in merkez if x != k), key=lambda x: hav(konum[k], konum[x]))[:a.k]
-        for x in yakin:
-            ciftler.add('-'.join(sorted((k, x), key=int)))
+    if a.mod == 'il':
+        konum = {k: (d['Latitude'], d['Longitude']) for k, d in merkez.items()}
+        for k in merkez:
+            yakin = sorted((x for x in merkez if x != k), key=lambda x: hav(konum[k], konum[x]))[:a.k]
+            for x in yakin:
+                ciftler.add('-'.join(sorted((k, x), key=int)))
+    else:
+        # İl merkezinden her ilçeye: il içindeki yollar (ör. Diyarbakır–Bismil).
+        nokta.update(durum['ilce'])
+        for k, d in durum['ilce'].items():
+            m = merkez[d['ilId']]
+            if hav((m['Latitude'], m['Longitude']), (d['Latitude'], d['Longitude'])) >= a.min_km * 1000:
+                ciftler.add(f"{d['ilId']}-{k}")
+    oncelik = [tr_kucuk(x) for x in a.oncelik.split(',') if x.strip()]
+
+    def sira(c):
+        il = tr_kucuk(nokta[c.split('-')[0]]['il'])
+        return (oncelik.index(il) if il in oncelik else len(oncelik), c)
     tamam = set(durum['tamam'])
-    kalan = [c for c in sorted(ciftler, key=lambda c: tuple(map(int, c.split('-'))))
+    kalan = [c for c in sorted(ciftler, key=sira)
              if c not in tamam and durum['basarisiz'].get(c, 0) < a.en_fazla_deneme]
     print(f'{len(ciftler)} rota, {len(tamam)} tamam, {len(kalan)} kalan. '
           f'Şu an {len(durum["koridorlar"])} koridor.', flush=True)
@@ -191,7 +221,7 @@ def main():
     while i < len(kalan) and time.time() < bitis:
         c = kalan[i]
         k1, k2 = c.split('-')
-        d1, d2 = merkez[k1], merkez[k2]
+        d1, d2 = nokta[k1], nokta[k2]
         ts = rota(d1, d2)
         if ts is None:
             durum['basarisiz'][c] = durum['basarisiz'].get(c, 0) + 1
