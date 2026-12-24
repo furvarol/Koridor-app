@@ -14,7 +14,6 @@ on:
   push:
     branches: ["claude/**"]
     paths:
-      - koridor-verisi/topla.py
       - .github/workflows/koridorlar.yml
 
 permissions:

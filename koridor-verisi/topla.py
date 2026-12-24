@@ -113,10 +113,22 @@ def donustur(t):
     }
 
 
+def duzelt(o):
+    """Bozuk bakanlık kayıtları: iz uçlar arası mesafeden kısaysa (ör. 2084: iz 7 m,
+    uçlar 609 m) iz düz çizgiye çevrilir; 100 m'den kısa koridorlar alınmaz."""
+    s, e = (o['startLat'], o['startLng']), (o['endLat'], o['endLng'])
+    d = hav(s, e)
+    if max(d, o['lengthM']) < 100:
+        return None
+    if o['lengthM'] < 0.8 * d:
+        o = {**o, 'track': [list(s), list(e)], 'lengthM': round(d), 'startBearing': round(bearing(s, e), 1)}
+    return o
+
+
 def kaydet(a, durum):
     with open(a.durum, 'w', encoding='utf-8') as f:
         json.dump(durum, f, ensure_ascii=False, separators=(',', ':'))
-    out = sorted(durum['koridorlar'].values(), key=lambda o: o['name'])
+    out = sorted(filter(None, map(duzelt, durum['koridorlar'].values())), key=lambda o: o['name'])
     with open(a.cikti, 'w', encoding='utf-8') as f:
         json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
 
