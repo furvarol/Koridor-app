@@ -31,7 +31,8 @@ class HistoryScreen extends StatelessWidget {
                     subtitle: Text(
                         '${fmt.format(p.startedAt)} • ${(p.distanceM / 1000).toStringAsFixed(1)} km • '
                         '${p.endedAt.difference(p.startedAt).inMinutes} dk • '
-                        'limit ${p.limitKmh} • en yüksek ${p.maxSpeedKmh.round()}'),
+                        'limit ${p.limitKmh} • en yüksek ${p.maxSpeedKmh.round()}'
+                        '${p.partial ? ' • ortadan başladı' : ''}'),
                   );
                 },
               ),

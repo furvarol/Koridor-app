@@ -22,17 +22,40 @@ class Tracker extends ChangeNotifier {
   // Giriş, başlangıç noktasının yanı sıra izin ilk bu kadar metresinde de
   // (o noktadaki yol yönüyle) yakalanır. Resmi verideki kaymış girişler için.
   static const double entryWindowM = 1500;
-  // Girişi bundan uzak koridorlar giriş kontrolünde hiç taranmaz
-  // (giriş penceresi + kaymış resmi girişler için pay).
-  static const double entryPrefilterM = entryWindowM + 3500;
-  // Bu kadar metre izden uzakta bu kadar ardışık konum: koridordan çıkılmış.
+  // Takip yeni başladıysa ya da konum bir süre kesildiyse (tünel, uygulamanın
+  // uykuya alınması) giriş kaçırılmış olabilir. Bundan sonraki bu kadar metre
+  // içinde koridora ortasından da girilir; ölçüm o noktadan başlar.
+  static const double lateJoinWindowM = 1500;
+  static const double lateJoinMinLeftM = 1500; // kalan yol azsa ortadan girme
+  static const Duration gapTime = Duration(seconds: 20);
+  static const double gapDistanceM = 300;
+  static const double maxPlausibleMs = 70; // bundan hızlı "sıçramalar" GPS hatası
+  // Aday (henüz onaylanmamış) koridor: izden bu kadar uzakta bu kadar yol
+  // gidilirse sessizce bırakılır.
+  static const double candidateOffM = 150;
+  static const double candidateOffRunM = 150;
+  // Onaylı koridor: izden bu kadar uzakta bu kadar yol gidilirse bırakılır.
+  // Yeni yapılan yollar resmi izden yer yer 1 km'den fazla ayrılabildiği için
+  // epey yol gidildikten sonra daha geniş pay tanınır.
   static const double offTrackM = 250;
-  static const int offTrackCount = 15;
-  // Bu kadar ardışık konumda yön izin tersineyse (>90°) koridor bırakılır.
-  static const int wrongDirCount = 5;
+  static const double offTrackFarM = 3000;
+  // Onaylı koridor izinden bu kadar yol boyunca ayrı kalırsa ekrandan ve sesli
+  // uyarılardan çekilir; ize dönülürse kaldığı yerden sürer.
+  static const double hideAfterM = 1000;
+  static const double farAfterM = 3000;
+  static const double offTrackRunM = 400;
+  // İz üzerinde ters yönde bu kadar yol gidilirse koridor bırakılır
+  // (kavşak ilmekleri ve dönüş cepleri bundan kısadır).
+  static const double wrongDirRunM = 700;
   // Aday koridor, iz üzerinde doğru yönde bu kadar gidilince onaylanır
   // (anons ve ekran ondan sonra; ortalama yine giriş anından hesaplanır).
   static const double confirmM = 200;
+  static const double lateConfirmM = 400;
+  // Dururken GPS'in oynaması yol sayılmaz.
+  static const double standstillMs = 1;
+  static const double standstillM = 15;
+  // Çıkışa en az bu kadar yaklaşıp uzaklaşılırsa koridor bitmiş sayılır.
+  static const double endPassM = 300;
   // Koridor sonuna bu mesafeler kala sesli uyarı (m). Yolda bitiş tabelası
   // olmadığı için sürücü bitişi bunlardan anlar.
   static const List<double> endWarningsM = [5000, 1000, 500];
@@ -45,9 +68,13 @@ class Tracker extends ChangeNotifier {
 
   bool _recording = false;
   Position? lastPos;
+  Position? _lastGood; // son kullanılabilir (yeterince doğru) konum
+  Position? _headPos; // yönün iki konumdan hesaplanmasında kullanılan ilk nokta
+  double _sinceBlindM = 0; // takip başladığından / son kesintiden beri gidilen yol
   double? heading; // derece
   String status = 'Hazır';
   bool running = false;
+  bool _resume = false;
   bool voiceOn = true; // sesli uyarılar açık mı
 
   /// İzlenen koridorlar: onaylanmış olanlar ve henüz sessiz adaylar.
@@ -55,6 +82,10 @@ class Tracker extends ChangeNotifier {
 
   /// Onaylanmış (ekranda gösterilen, uyarı veren) koridorlar.
   List<CorridorRun> get confirmedRuns => runs.where((r) => r.confirmed).toList();
+
+  /// Onaylı olup güzergâhından ayrılmamış koridorlar.
+  List<CorridorRun> get visibleRuns =>
+      runs.where((r) => r.confirmed && r.awayM < hideAfterM).toList();
   DateTime? _lastWarning;
   final Map<String, DateTime> _lastFinished = {};
   final Map<String, TrackGeo> _geo = {};
@@ -69,13 +100,13 @@ class Tracker extends ChangeNotifier {
 
   TrackerMode get mode => _recording
       ? TrackerMode.recording
-      : runs.any((r) => r.confirmed)
+      : visibleRuns.isNotEmpty
           ? TrackerMode.inCorridor
           : TrackerMode.idle;
 
   /// Ekranda gösterilen koridor: kalan yolda izin verilen hızı en düşük olan.
   CorridorRun? get primary {
-    final list = confirmedRuns;
+    final list = visibleRuns;
     if (list.isEmpty) return null;
     final now = DateTime.now();
     final sorted = list
@@ -89,7 +120,7 @@ class Tracker extends ChangeNotifier {
   /// Ekrandaki koridor dışındaki paralel koridorlar.
   List<CorridorRun> get others {
     final p = primary;
-    return confirmedRuns.where((r) => !identical(r, p)).toList();
+    return visibleRuns.where((r) => !identical(r, p)).toList();
   }
 
   // --- Türetilmiş değerler (ekrandaki koridor için) ---
@@ -107,6 +138,7 @@ class Tracker extends ChangeNotifier {
     passages = await Storage.loadPassages();
     final settings = await Storage.loadSettings();
     voiceOn = settings['voiceOn'] as bool? ?? true;
+    _resume = settings['running'] == true;
     await _tts.setLanguage('tr-TR');
     await _tts.setSpeechRate(0.5);
     notifyListeners();
@@ -137,6 +169,7 @@ class Tracker extends ChangeNotifier {
         notificationIcon: AndroidResource(name: 'ic_launcher', defType: 'mipmap'),
       ),
     );
+    _resetSession();
     _sub = Geolocator.getPositionStream(locationSettings: settings)
         .listen(_onPosition, onError: (e) {
       status = 'Konum hatası: $e';
@@ -145,19 +178,38 @@ class Tracker extends ChangeNotifier {
     running = true;
     status = 'Koridor bekleniyor';
     notifyListeners();
+    await _saveSetting('running', true);
     return null;
+  }
+
+  /// Takip, uygulama en son kapandığında açıktıysa kendiliğinden yeniden başlar
+  /// ("Durdur"a basılmadıkça). İzin istemez; izin yoksa sessizce vazgeçer.
+  Future<bool> resumeIfNeeded() async {
+    if (running || !_resume) return false;
+    final perm = await Geolocator.checkPermission();
+    if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) return false;
+    return await start() == null;
+  }
+
+  void _resetSession() {
+    lastPos = null;
+    _lastGood = null;
+    _headPos = null;
+    heading = null;
+    _sinceBlindM = 0;
   }
 
   Future<void> stop() async {
     await _sub?.cancel();
     _sub = null;
     running = false;
-    for (final r in List.of(runs)) {
-      _lastFinished[r.corridor.id] = DateTime.now();
-    }
+    // Bekleme süresi konmaz: koridor içinde durdurup yeniden başlatan sürücü
+    // ölçüme hemen devam edebilmeli.
     runs.clear();
+    _lastFinished.clear();
     status = 'Durduruldu';
     notifyListeners();
+    await _saveSetting('running', false);
   }
 
   /// Testler için: konum akışı yerine elle konum verir.
@@ -165,29 +217,23 @@ class Tracker extends ChangeNotifier {
   void feed(Position p) => _onPosition(p);
 
   void _onPosition(Position p) {
-    // Yön: hızlıyken GPS başlığı, yavaşken önceki noktadan hesapla.
-    if (p.speed >= minSpeedForHeading && p.heading >= 0) {
-      heading = p.heading;
-    } else if (lastPos != null) {
-      final d = Geolocator.distanceBetween(
-          lastPos!.latitude, lastPos!.longitude, p.latitude, p.longitude);
-      if (d > 5) {
-        heading = Geolocator.bearingBetween(
-                lastPos!.latitude, lastPos!.longitude, p.latitude, p.longitude) %
-            360;
-      }
-    }
-
     final usable = p.accuracy <= maxAccuracyM;
     if (usable) {
+      _updateHeading(p);
+      final prev = _lastGood;
+      final still = _standing(p);
+      final step = still ? 0.0 : _step(p);
       // Önce süren koridorlar (çıkış), sonra yeni girişler: arka arkaya
       // koridorlarda çıkış noktası bir sonrakinin girişi olabilir.
       final confirmedNow = <CorridorRun>[];
       for (final r in List.of(runs)) {
-        _advance(r, p, confirmedNow);
+        _advance(r, p, prev, step, confirmedNow);
       }
       _checkEntry(p, confirmedNow);
       _announce(confirmedNow);
+      for (final r in visibleRuns) {
+        if (!confirmedNow.contains(r)) _maybeWarnEnd(r, p.timestamp);
+      }
       if (_recording && _recEnd == null && lastPos != null) {
         final prev = _recTrack.last;
         _recLenM += Geolocator.distanceBetween(prev[0], prev[1], p.latitude, p.longitude);
@@ -195,9 +241,53 @@ class Tracker extends ChangeNotifier {
       }
       final pr = primary;
       if (pr != null) _maybeWarn(pr);
+      // Dururken başvuru noktası sabit kalır; ağır ilerleme böylece kaybolmaz.
+      if (!still) _lastGood = p;
     }
     lastPos = p;
     notifyListeners();
+  }
+
+  /// Yön: hızlıyken GPS başlığı; yavaşken ya da telefon başlık vermiyorsa
+  /// (geolocator bu durumda 0 bildirir) önceki noktadan hesaplanır.
+  void _updateHeading(Position p) {
+    final h = _headPos;
+    final moved = h == null
+        ? 0.0
+        : Geolocator.distanceBetween(h.latitude, h.longitude, p.latitude, p.longitude);
+    if (p.speed >= minSpeedForHeading && p.heading > 0) {
+      heading = p.heading % 360;
+      _headPos = p;
+    } else if (h == null) {
+      _headPos = p;
+    } else if (moved > 10) {
+      heading = Geolocator.bearingBetween(h.latitude, h.longitude, p.latitude, p.longitude) % 360;
+      _headPos = p;
+    }
+  }
+
+  bool _standing(Position p) {
+    final l = _lastGood;
+    return l != null &&
+        p.speed < standstillMs &&
+        Geolocator.distanceBetween(l.latitude, l.longitude, p.latitude, p.longitude) < standstillM;
+  }
+
+  /// Önceki konumdan bu yana gidilen yol (m). GPS sıçraması 0 sayılır; konum
+  /// uzun süre kesildiyse girişler kaçırılmış olabileceği işaretlenir.
+  double _step(Position p) {
+    final l = _lastGood;
+    if (l == null) return 0;
+    final step = Geolocator.distanceBetween(l.latitude, l.longitude, p.latitude, p.longitude);
+    final dt = p.timestamp.difference(l.timestamp);
+    if (step > gapDistanceM && dt >= gapTime) {
+      _sinceBlindM = 0; // kesintide alınan yol pencereden düşülmez
+    } else {
+      _sinceBlindM += step;
+    }
+    final s = dt.inMilliseconds / 1000.0;
+    if (step > gapDistanceM && (s <= 0 || step / s > maxPlausibleMs)) return 0;
+    return step;
   }
 
   // ---------------- Otomatik tetikleme ----------------
@@ -205,21 +295,24 @@ class Tracker extends ChangeNotifier {
   TrackGeo _geoOf(Corridor c) => _geo.putIfAbsent(c.id, () => TrackGeo(c));
 
   void _checkEntry(Position p, List<CorridorRun> confirmedNow) {
-    if (heading == null) return;
-    final now = DateTime.now();
+    final h = heading;
+    if (h == null) return;
     for (final c in corridors) {
-      // Ön eleme: girişe uzak koridorlara hiç bakma (tüm Türkiye yüklüyken
-      // her konumda yüzlerce koridorun izini taramamak için).
-      if (_fastDist(p.latitude, p.longitude, c.startLat, c.startLng) > entryPrefilterM) continue;
+      final g = _geoOf(c);
+      // Ön eleme: tüm Türkiye yüklüyken her konumda yüzlerce koridorun izini
+      // taramamak için, izinin kutusu dışında kalan koridorlara hiç bakma.
+      if (!g.near(p.latitude, p.longitude)) continue;
       if (runs.any((r) => r.corridor.id == c.id)) continue;
       final last = _lastFinished[c.id];
-      if (last != null && now.difference(last) < retriggerCooldown) continue;
-      final offset = _entryOffset(c, p);
-      if (offset == null) continue;
-      final r = CorridorRun(c, p.timestamp, offset, _geoOf(c));
+      if (last != null && p.timestamp.difference(last).abs() < retriggerCooldown) continue;
+      final hit = _entry(c, g, p, h);
+      if (hit == null) continue;
+      final (offset, late) = hit;
+      final r = CorridorRun(c, p.timestamp, offset, g, late: late);
+      r.joinToEndM = Geolocator.distanceBetween(p.latitude, p.longitude, c.endLat, c.endLng);
       runs.add(r);
       // İzi olmayan (eski) koridorlar doğrulanamaz; hemen onaylanır.
-      if (r.geo.n < 2) {
+      if (g.n < 2) {
         r.confirmed = true;
         confirmedNow.add(r);
       }
@@ -229,72 +322,125 @@ class Tracker extends ChangeNotifier {
   void _announce(List<CorridorRun> entered) {
     if (entered.isEmpty) return;
     _lastWarning = null;
-    final all = confirmedRuns;
+    final all = visibleRuns;
     status = all.length == 1 ? '${all.first.corridor.name} koridorundasın' : '${all.length} koridor izleniyor';
-    final limit = entered.first.corridor.limitKmh;
-    _speak(entered.length == 1
-        ? '${entered.first.corridor.name} koridoruna girdin. Limit $limit.'
-        : '${entered.length} koridora girdin. Limit $limit.');
+    final first = entered.first;
+    final limit = first.corridor.limitKmh;
+    _speak(entered.length > 1
+        ? '${entered.length} koridora girdin. Limit $limit.'
+        : first.late
+            ? '${first.corridor.name} koridorunun içindesin. Ölçüm buradan başladı. Limit $limit.'
+            : '${first.corridor.name} koridoruna girdin. Limit $limit.');
   }
 
-  /// Bu konum koridorun girişi sayılıyorsa iz üzerindeki konumu (m), değilse null.
-  double? _entryOffset(Corridor c, Position p) {
+  /// Bu konumda koridora girilmişse (iz üzerindeki konum (m), ortadan mı), değilse null.
+  (double, bool)? _entry(Corridor c, TrackGeo g, Position p, double h) {
     final d0 = Geolocator.distanceBetween(p.latitude, p.longitude, c.startLat, c.startLng);
-    if (d0 <= triggerRadiusM && bearingDiff(heading!, c.startBearing) <= maxBearingDiff) {
-      return 0;
+    if (!g.trimmed && d0 <= triggerRadiusM && bearingDiff(h, c.startBearing) <= maxBearingDiff) {
+      return (0, false);
     }
-    final g = _geoOf(c);
     if (g.n < 2) return null;
-    for (var i = 0; i < g.n - 1 && g.along[i] <= entryWindowM; i++) {
-      final d = _fastDist(p.latitude, p.longitude, g.lat[i], g.lng[i]);
-      if (d <= triggerRadiusM && bearingDiff(heading!, g.bearing[i]) <= maxBearingDiff) {
-        return g.along[i];
-      }
-    }
-    return null;
+    final late = _sinceBlindM <= lateJoinWindowM;
+    final along = g.join(p.latitude, p.longitude, h,
+        radius: triggerRadiusM, maxDiff: maxBearingDiff, maxAlong: late ? null : g.entryWindowM);
+    if (along == null) return null;
+    if (along <= g.entryWindowM) return (along, false);
+    return g.total - along >= lateJoinMinLeftM ? (along, true) : null;
   }
 
-  void _advance(CorridorRun r, Position p, List<CorridorRun> confirmedNow) {
+  void _advance(CorridorRun r, Position p, Position? prev, double step,
+      List<CorridorRun> confirmedNow) {
     final c = r.corridor;
-    if (lastPos != null) {
-      final step = Geolocator.distanceBetween(
-          lastPos!.latitude, lastPos!.longitude, p.latitude, p.longitude);
-      if (step < 300) r.distanceM += step; // GPS sıçramasını yoksay
-    }
+    r.distanceM += step;
     final kmh = p.speed * 3.6;
     if (kmh > r.maxSpeedKmh) r.maxSpeedKmh = kmh;
-
     final dEnd = Geolocator.distanceBetween(p.latitude, p.longitude, c.endLat, c.endLng);
-    if (r.confirmed && dEnd <= triggerRadiusM && r.distanceM > r.lengthM * 0.5) {
-      _finish(r, p);
-      return;
-    }
-    if (r.geo.n >= 2) {
-      // İzden uzaklaşma ya da ters yönde gitme: yanlış aday veya yoldan çıkış.
-      final (d, i) = r.geo.nearest(p.latitude, p.longitude);
-      r.offTrack = d > offTrackM ? r.offTrack + 1 : 0;
-      final h = heading;
-      if (h != null && p.speed >= minSpeedForHeading) {
-        r.wrongDir = bearingDiff(h, r.geo.bearing[i]) > 90 ? r.wrongDir + 1 : 0;
+
+    if (r.geo.n < 2) {
+      if (dEnd <= triggerRadiusM && r.distanceM > r.lengthM * 0.5) {
+        _finish(r, p.timestamp, r.distanceM);
+        return;
       }
-      if (r.offTrack >= offTrackCount || r.wrongDir >= wrongDirCount) {
+    } else {
+      final at = r.geo.locate(p.latitude, p.longitude, heading, expected: r.alongM + step);
+      final onTrack = at.distance <= candidateOffM;
+      if (step > gapDistanceM && prev != null) {
+        if (_finishInGap(r, p, prev, step, dEnd, at)) return;
+        // Kesintide kuş uçuşu yerine iz boyunca gidilen yolu say.
+        final d = at.along - r.alongM;
+        if (onTrack && r.onTrack && d > step && d < step * 2) r.distanceM += d - step;
+      }
+      if (onTrack && at.sameDir) r.alongM = at.along;
+      r.onTrack = onTrack;
+      r.awayM = at.distance > offTrackM ? r.awayM + step : 0;
+
+      // Çıkış: bitiş noktasına en yakın an kaydedilir. Bitişe varılınca ya da
+      // yanından geçilip uzaklaşılınca koridor o anki değerlerle biter.
+      final nearEnd = r.geo.total - r.alongM <= max(endPassM, r.geo.total * 0.1);
+      if (r.confirmed && r.distanceM > r.joinToEndM * 0.5 && (nearEnd || !onTrack)) {
+        if (dEnd <= endPassM && dEnd < r.bestEndM) {
+          r.bestEndM = dEnd;
+          r.bestEndAt = p.timestamp;
+          r.bestEndDistanceM = r.distanceM;
+        }
+        if (dEnd <= triggerRadiusM && at.sameDir) {
+          _finish(r, p.timestamp, r.distanceM);
+          return;
+        }
+        if (r.bestEndAt != null && dEnd > r.bestEndM + 100) {
+          _finish(r, r.bestEndAt!, r.bestEndDistanceM);
+          return;
+        }
+      }
+
+      // İzden uzaklaşma ya da ters yönde gitme: yanlış aday veya yoldan çıkış.
+      final limit = !r.confirmed
+          ? candidateOffM
+          : r.offsetM + r.distanceM >= farAfterM
+              ? offTrackFarM
+              : offTrackM;
+      r.offRunM = at.distance > limit ? r.offRunM + step : 0;
+      r.wrongRunM = onTrack && !at.sameDir ? r.wrongRunM + step : 0;
+      if (r.offRunM >= (r.confirmed ? offTrackRunM : candidateOffRunM) ||
+          r.wrongRunM >= wrongDirRunM) {
         _drop(r, 'Koridor güzergâhından çıkıldı');
         return;
       }
-      if (!r.confirmed &&
-          r.distanceM >= confirmM &&
-          r.offTrack == 0 &&
-          r.wrongDir == 0 &&
-          d <= triggerRadiusM) {
-        r.confirmed = true;
-        confirmedNow.add(r);
+      if (!r.confirmed && at.distance <= triggerRadiusM && at.sameDir) {
+        // Çok kısa koridorlarda onay için yolun yarısı yeter.
+        final need = r.late ? lateConfirmM : min(confirmM, r.lengthM * 0.5);
+        // Yalnızca gidilen yol değil, iz üzerindeki ilerleme de yetmeli.
+        if (r.distanceM >= need && r.alongM - r.offsetM >= need * 0.8) {
+          r.confirmed = true;
+          confirmedNow.add(r);
+        }
       }
     }
-    if (r.confirmed) _maybeWarnEnd(r, p.timestamp);
     // Koridordan çıkılmış görünüyor (uzunluğun 2 katı gidildi): iptal
     if (r.distanceM > r.lengthM * 2 + 2000) {
       _drop(r, 'Koridor çıkışı bulunamadı, iptal edildi');
     }
+  }
+
+  /// Çıkış, konumun kesildiği sırada (tünel vb.) geçildiyse koridoru, bitişe
+  /// varış anını kesinti boyunca sabit hız varsayarak bitirir.
+  bool _finishInGap(
+      CorridorRun r, Position p, Position prev, double step, double dEnd, TrackPoint at) {
+    if (!r.onTrack || r.distanceM - step < 0) return false;
+    final left = r.geo.total - r.alongM;
+    // Hâlâ koridorun içindeyiz.
+    if (at.distance <= candidateOffM && at.sameDir && r.geo.total - at.along > triggerRadiusM) {
+      return false;
+    }
+    final toEnd = Geolocator.distanceBetween(
+        prev.latitude, prev.longitude, r.corridor.endLat, r.corridor.endLng);
+    // Çıkış, kesintinin iki ucu arasında kabaca yol üstünde olmalı.
+    if (toEnd + dEnd > step * 1.3 + 200 || left > step * 2 + 300) return false;
+    final ms = p.timestamp.difference(prev.timestamp).inMilliseconds;
+    final f = left / max(1, left + dEnd);
+    _finish(r, prev.timestamp.add(Duration(milliseconds: (ms * f).round())),
+        r.distanceM - step + left);
+    return true;
   }
 
   /// Sona 5 km / 1 km / 500 m kala bir kez anons. Onaylandığında zaten
@@ -335,21 +481,22 @@ class Tracker extends ChangeNotifier {
     }
   }
 
-  void _finish(CorridorRun r, Position p) {
+  void _finish(CorridorRun r, DateTime endedAt, double distanceM) {
     final c = r.corridor;
     final pas = Passage(
       corridorId: c.id,
       corridorName: c.name,
       startedAt: r.startedAt,
-      endedAt: p.timestamp,
-      distanceM: r.distanceM,
+      endedAt: endedAt,
+      distanceM: distanceM,
       limitKmh: c.limitKmh,
       maxSpeedKmh: r.maxSpeedKmh,
+      partial: r.late,
     );
     passages.insert(0, pas);
     Storage.savePassages(passages);
     runs.remove(r);
-    _lastFinished[c.id] = DateTime.now();
+    _lastFinished[c.id] = endedAt;
     _speak(pas.withinLimit
         ? '${c.name} bitti. Ortalama ${pas.avgKmh.round()}, limitin altında.'
         : '${c.name} bitti. Ortalama ${pas.avgKmh.round()}, limit aşıldı.');
@@ -359,7 +506,8 @@ class Tracker extends ChangeNotifier {
   void _drop(CorridorRun r, String why) {
     runs.remove(r);
     if (!r.confirmed) return; // sessiz aday: iz bırakmadan düşer
-    _lastFinished[r.corridor.id] = DateTime.now();
+    // Bekleme süresi yok: yanlış yöne sapıp dönen sürücü aynı girişten
+    // geçince ölçüm yeniden başlamalı.
     if (confirmedRuns.isEmpty) status = why;
   }
 
@@ -647,7 +795,13 @@ class Tracker extends ChangeNotifier {
       } catch (_) {}
     }
     notifyListeners();
-    await Storage.saveSettings({'voiceOn': on});
+    await _saveSetting('voiceOn', on);
+  }
+
+  Future<void> _saveSetting(String key, Object value) async {
+    final s = await Storage.loadSettings();
+    s[key] = value;
+    await Storage.saveSettings(s);
   }
 
   // ---------------- Koridor yönetimi ----------------
@@ -664,10 +818,61 @@ class Tracker extends ChangeNotifier {
 
   Future<int> importCorridors(List<Corridor> list) async {
     final fresh = newCorridors(corridors, list);
+    if (fresh.isEmpty) return 0;
     corridors.addAll(fresh);
     await Storage.saveCorridors(corridors);
     notifyListeners();
     return fresh.length;
+  }
+
+  /// Uygulamayla gelen resmi listeyi telefondakiyle eşitler: daha önce hiç
+  /// eklenmemiş koridorlar eklenir (kullanıcının sildikleri geri gelmez),
+  /// konumu ya da izi düzeltilmiş olanlar güncellenir. Kullanıcının kendi
+  /// koridorlarına, tabelaya göre düzelttiklerine ve verdiği ad/limite
+  /// dokunulmaz. Eklenen koridor sayısını döndürür.
+  Future<int> syncOfficial(List<Corridor> list) async {
+    final byId = {for (final c in list) c.id: c};
+    var changed = false;
+    for (final c in corridors) {
+      final o = byId[c.id];
+      if (o == null || !c.isOfficial || c.corrected || _sameShape(c, o)) continue;
+      c
+        ..startLat = o.startLat
+        ..startLng = o.startLng
+        ..startBearing = o.startBearing
+        ..endLat = o.endLat
+        ..endLng = o.endLng
+        ..lengthM = o.lengthM
+        ..track = o.track;
+      _geo.remove(c.id);
+      runs.removeWhere((r) => r.corridor.id == c.id);
+      changed = true;
+    }
+    final seen = {...((await Storage.loadSettings())['officialSeen'] as List? ?? []).cast<String>()};
+    final fresh = newCorridors(corridors, list.where((c) => !seen.contains(c.id)).toList());
+    corridors.addAll(fresh);
+    if (changed || fresh.isNotEmpty) {
+      await Storage.saveCorridors(corridors);
+      notifyListeners();
+    }
+    if (!seen.containsAll(byId.keys)) {
+      await _saveSetting('officialSeen', {...seen, ...byId.keys}.toList());
+    }
+    return fresh.length;
+  }
+
+  static bool _sameShape(Corridor a, Corridor b) {
+    if (a.track.length != b.track.length ||
+        a.startLat != b.startLat ||
+        a.startLng != b.startLng ||
+        a.endLat != b.endLat ||
+        a.endLng != b.endLng) {
+      return false;
+    }
+    for (var i = 0; i < a.track.length; i++) {
+      if (a.track[i][0] != b.track[i][0] || a.track[i][1] != b.track[i][1]) return false;
+    }
+    return true;
   }
 
   Future<void> updateCorridor(Corridor c) async {
@@ -717,18 +922,41 @@ class CorridorRun {
   /// Giriş izin başından değil de içinden yakalandıysa, atlanan kısım (m).
   final double offsetM;
   final TrackGeo geo;
+  /// Koridora ortasından girildi: ortalama yalnızca o noktadan sonrası için.
+  final bool late;
   double distanceM = 0;
   double maxSpeedKmh = 0;
-  int offTrack = 0;
-  int wrongDir = 0;
+  /// İz üzerindeki son konum (m) ve hâlâ izin üzerinde miyiz.
+  double alongM;
+  bool onTrack = true;
+  double joinToEndM = 0; // girilen nokta ile çıkış arası kuş uçuşu
+  double offRunM = 0;
+  double awayM = 0; // izden ayrı (offTrackM'den uzakta) aralıksız gidilen yol
+  double wrongRunM = 0;
+  /// Çıkışa en yakın geçilen an.
+  double bestEndM = double.infinity;
+  DateTime? bestEndAt;
+  double bestEndDistanceM = 0;
   bool confirmed = false;
   /// Anonsu yapılmış "sona X m kaldı" eşikleri.
   final Set<double> endWarned = {};
 
-  CorridorRun(this.corridor, this.startedAt, this.offsetM, this.geo);
+  CorridorRun(this.corridor, this.startedAt, this.offsetM, this.geo, {this.late = false})
+      : alongM = offsetM;
+
+  /// Kullanıcı uzunluğu elle değiştirdiyse iz ona göre orantılanır. Fark çok
+  /// büyükse (verideki uzunluk hatalı, ör. 600 m'lik koridorda 7 m) iz esastır.
+  double get _scale {
+    final k = corridor.lengthM / geo.rawTotal;
+    return k > 0.7 && k < 1.5 ? k : 1;
+  }
 
   /// Bu geçişte gidilecek uzunluk.
-  double get lengthM => (corridor.lengthM - offsetM).clamp(1, double.infinity).toDouble();
+  double get lengthM {
+    if (geo.n < 2) return max(1, corridor.lengthM - offsetM);
+    final full = geo.total * _scale;
+    return (full - offsetM).clamp(1, double.infinity).toDouble();
+  }
 
   Duration elapsed(DateTime now) => now.difference(startedAt);
 
@@ -737,68 +965,196 @@ class CorridorRun {
     return s < 1 ? 0 : distanceM / s * 3.6;
   }
 
-  double get remainingM => (lengthM - distanceM).clamp(0, double.infinity).toDouble();
+  /// Bitişe kalan yol: iz üzerindeki konumdan. İzden ayrı bir yoldaysa (ya da
+  /// iz yoksa) gidilen yoldan.
+  double get remainingM {
+    if (geo.n < 2 || !onTrack) return (lengthM - distanceM).clamp(0, double.infinity).toDouble();
+    return ((geo.total - alongM) * _scale).clamp(0, double.infinity).toDouble();
+  }
 
-  double get progress => (distanceM / lengthM).clamp(0, 1).toDouble();
+  /// Bu geçişin toplam yolu: gidilen + kalan.
+  double get totalM => max(1, distanceM + remainingM);
+
+  double get progress => (distanceM / totalM).clamp(0, 1).toDouble();
 
   /// Kalan mesafede ortalamayı limitin altında tutmak için izin verilen azami hız.
   /// Zaten limit aşılmışsa 0, kalan yol yoksa 999.
   double allowedKmh(DateTime now) {
     final limitMs = corridor.limitKmh / 3.6;
-    final remainingS = lengthM / limitMs - elapsed(now).inMilliseconds / 1000.0;
+    final remainingS = totalM / limitMs - elapsed(now).inMilliseconds / 1000.0;
     if (remainingM < 1) return 999;
     if (remainingS <= 0) return 0;
     return (remainingM / remainingS * 3.6).clamp(0, 999).toDouble();
   }
 }
 
+/// Bir konumun koridor izi üzerindeki yeri.
+class TrackPoint {
+  final double distance; // ize uzaklık (m)
+  final double along; // iz boyunca konum (m)
+  final bool sameDir; // gidiş yönü izle aynı mı (yön bilinmiyorsa true)
+  const TrackPoint(this.distance, this.along, this.sameDir);
+}
+
 /// Koridor izinin önceden hesaplanmış geometrisi (iz boyunca mesafe, yerel yön).
 class TrackGeo {
   final List<double> lat = [], lng = [], along = [], bearing = [];
+  double _minLat = 90, _maxLat = -90, _minLng = 180, _maxLng = -180;
+  /// Verideki izin (kırpılmamış) uzunluğu.
+  double rawTotal = 0;
+  /// Baştaki/sondaki gidiş-dönüş kolu atıldı mı.
+  bool trimmed = false;
   int get n => lat.length;
+  double get total => n == 0 ? 0 : along.last;
+
+  /// Girişin yakalanabileceği kısım; kısa koridorlarda izin ilk üçte biri.
+  double get entryWindowM => min(Tracker.entryWindowM, total / 3);
 
   TrackGeo(Corridor c) {
-    double acc = 0;
-    for (var i = 0; i < c.track.length; i++) {
-      final p = c.track[i];
-      if (i > 0) acc += _fastDist(lat.last, lng.last, p[0], p[1]);
-      lat.add(p[0]);
-      lng.add(p[1]);
-      along.add(acc);
-    }
-    // Yerel yön: ~100 m ilerideki noktaya göre (kısa GPS adımlarındaki gürültüyü yumuşatır).
-    var j = 0;
-    for (var i = 0; i < n; i++) {
-      if (j < i) j = i;
-      while (j < n - 1 && along[j] - along[i] < 100) {
-        j++;
+    if (c.track.length >= 2) {
+      // Verideki iz bazen giriş/çıkışa varmadan bitiyor; uçları tamamla.
+      final f = c.track.first, l = c.track.last;
+      if (_fastDist(c.startLat, c.startLng, f[0], f[1]) > Tracker.triggerRadiusM) {
+        _add(c.startLat, c.startLng);
       }
-      bearing.add(j > i
-          ? Geolocator.bearingBetween(lat[i], lng[i], lat[j], lng[j]) % 360
-          : (i > 0 ? bearing[i - 1] : 0));
+      for (final p in c.track) {
+        _add(p[0], p[1]);
+      }
+      if (_fastDist(c.endLat, c.endLng, l[0], l[1]) > Tracker.triggerRadiusM) {
+        _add(c.endLat, c.endLng);
+      }
+    } else {
+      _box(c.startLat, c.startLng);
     }
+    rawTotal = n == 0 ? 0 : along.last;
+    if (n >= 2 && c.isOfficial && !c.corrected) _trimUturns();
+    for (var i = 0; i < n - 1; i++) {
+      bearing.add(Geolocator.bearingBetween(lat[i], lng[i], lat[i + 1], lng[i + 1]) % 360);
+    }
+  }
+
+  /// Bakanlık verisinde giriş/çıkış noktası bazen bölünmüş yolun karşı
+  /// şeridine düşüyor; iz de önce ters yöne gidip ilk dönüş yerinden geri
+  /// geliyor. Koridor aslında aynı yerden ikinci (doğru yöndeki) geçişte
+  /// başladığı için baştaki ve sondaki bu gidiş-dönüş kolları atılır. Yoksa
+  /// karşı yöndeki sürücüye bu koridor için yanlış anons yapılır.
+  void _trimUturns() {
+    final limit = min(8000, rawTotal * 0.75);
+    double dir(int i) =>
+        Geolocator.bearingBetween(lat[i], lng[i], lat[i + 1], lng[i + 1]) % 360;
+    // Aynı yerden ilkinin tersi yönde geçiş.
+    bool uturn(int i, int first) => bearingDiff(dir(i), dir(first)) > 120;
+    var from = 0, to = n - 1;
+    for (var i = 1; i < n - 1 && along[i] <= limit; i++) {
+      if (along[i] > 60 && _passes(i, 0) && uturn(i, 0)) from = i;
+    }
+    for (var i = n - 2; i > from && rawTotal - along[i] <= limit; i--) {
+      if (rawTotal - along[i] > 60 && _passes(i - 1, n - 1) && uturn(i - 1, n - 2)) to = i;
+    }
+    if (from == 0 && to == n - 1 || to - from < 1) return;
+    final a0 = along[from];
+    for (final l in [lat, lng, along]) {
+      l.removeRange(to + 1, l.length);
+      l.removeRange(0, from);
+    }
+    for (var i = 0; i < n; i++) {
+      along[i] -= a0;
+    }
+    trimmed = true;
+  }
+
+  /// İzin [i]. parçası [at]. noktanın yanından (karşı şerit payıyla) geçiyor mu.
+  bool _passes(int i, int at) =>
+      i >= 0 &&
+      i < n - 1 &&
+      _project(i, lat[at], lng[at], cos(lat[at] * pi / 180)).$1 <= Tracker.triggerRadiusM;
+
+  void _add(double la, double lo) {
+    final a = n == 0 ? 0.0 : along.last + _fastDist(lat.last, lng.last, la, lo);
+    lat.add(la);
+    lng.add(lo);
+    along.add(a);
+    _box(la, lo);
+  }
+
+  void _box(double la, double lo) {
+    _minLat = min(_minLat, la);
+    _maxLat = max(_maxLat, la);
+    _minLng = min(_minLng, lo);
+    _maxLng = max(_maxLng, lo);
+  }
+
+  /// Konum, izi çevreleyen kutunun içinde mi (~200 m payla).
+  bool near(double la, double lo) =>
+      la > _minLat - 0.002 && la < _maxLat + 0.002 && lo > _minLng - 0.003 && lo < _maxLng + 0.003;
+
+  /// Konumun [i]. doğru parçasına uzaklığı ve o parçadaki yeri (iz boyunca m).
+  (double, double) _project(int i, double la, double lo, double k) {
+    final ax = (lng[i] - lo) * k, ay = lat[i] - la;
+    final dx = (lng[i + 1] - lng[i]) * k, dy = lat[i + 1] - lat[i];
+    final len2 = dx * dx + dy * dy;
+    final t = len2 == 0 ? 0.0 : (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0);
+    final px = ax + t * dx, py = ay + t * dy;
+    return (sqrt(px * px + py * py) * 111195, along[i] + (along[i + 1] - along[i]) * t);
+  }
+
+  /// Konum izin üzerinde ve yön uygunsa iz boyunca yeri (m); [maxAlong]
+  /// sonrasına bakılmaz. Noktalara değil doğru parçalarına bakılır, çünkü düz
+  /// yollarda izin iki noktası arasında kilometreler olabiliyor.
+  double? join(double la, double lo, double heading,
+      {required double radius, required double maxDiff, double? maxAlong}) {
+    final k = cos(la * pi / 180);
+    double? best;
+    var bestD = radius;
+    for (var i = 0; i < n - 1; i++) {
+      if (maxAlong != null && along[i] > maxAlong) break;
+      if (bearingDiff(heading, bearing[i]) > maxDiff) continue;
+      final (d, a) = _project(i, la, lo, k);
+      if (maxAlong != null && a > maxAlong) continue;
+      // Giriş penceresindeki bir yer, izin ilerideki daha yakın yerine tercih edilir.
+      if (d <= bestD || (best == null && d <= radius)) {
+        if (best != null && best <= entryWindowM && a > entryWindowM) continue;
+        best = a;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  /// Konumun iz üzerindeki yeri. İz kendi üzerinden geri dönebildiği için
+  /// (gidiş-dönüş kolları, kavşak ilmekleri) yakınlığın yanında gidiş yönü ve
+  /// beklenen yer ([expected], iz boyunca m) de hesaba katılır.
+  TrackPoint locate(double la, double lo, double? heading, {double? expected}) {
+    final k = cos(la * pi / 180);
+    var best = double.infinity;
+    var at = const TrackPoint(double.infinity, 0, false);
+    for (var i = 0; i < n - 1; i++) {
+      final (d, a) = _project(i, la, lo, k);
+      if (d >= best) continue;
+      final same = heading == null || bearingDiff(heading, bearing[i]) <= 90;
+      var cost = d + (same ? 0 : 100);
+      if (expected != null) cost += min(60, (a - expected).abs() * 0.05);
+      if (cost < best) {
+        best = cost;
+        at = TrackPoint(d, a, same);
+      }
+    }
+    return at;
   }
 
   /// İze en yakın uzaklık (m) ve o doğru parçasının başındaki nokta.
   (double, int) nearest(double la, double lo) {
+    final k = cos(la * pi / 180);
     var best = double.infinity;
     var bi = 0;
-    final k = cos(la * pi / 180);
     for (var i = 0; i < n - 1; i++) {
-      final ax = (lng[i] - lo) * k, ay = lat[i] - la;
-      final bx = (lng[i + 1] - lo) * k, by = lat[i + 1] - la;
-      final dx = bx - ax, dy = by - ay;
-      final len2 = dx * dx + dy * dy;
-      var t = len2 == 0 ? 0.0 : -(ax * dx + ay * dy) / len2;
-      t = t.clamp(0.0, 1.0);
-      final px = ax + t * dx, py = ay + t * dy;
-      final d2 = px * px + py * py;
-      if (d2 < best) {
-        best = d2;
+      final (d, _) = _project(i, la, lo, k);
+      if (d < best) {
+        best = d;
         bi = i;
       }
     }
-    return (sqrt(best) * 111195, bi);
+    return (best, bi);
   }
 }
 

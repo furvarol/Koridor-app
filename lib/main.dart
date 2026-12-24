@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'screens/corridors_screen.dart';
 import 'screens/drive_screen.dart';
 import 'live.dart';
+import 'official.dart';
 import 'pip.dart';
 import 'screens/history_screen.dart';
 import 'screens/pip_view.dart';
@@ -17,11 +19,28 @@ Future<void> main() async {
   await tracker.init();
   Pip.init();
   // Takip açıkken uygulamadan çıkınca hız PiP penceresinde görünsün.
+  var awake = false;
   tracker.addListener(() {
+    if (awake != tracker.running) {
+      awake = tracker.running;
+      WakelockPlus.toggle(enable: awake);
+    }
     Pip.setAutoEnter(tracker.running);
     Live.sync(tracker); // durum çubuğu / canlı bildirim
   });
   runApp(const KoridorApp());
+  WidgetsBinding.instance.addPostFrameCallback((_) => _afterStart());
+}
+
+/// Açılıştan sonra: gömülü listedeki yeni resmi koridorlar kendiliğinden
+/// eklenir ve takip en son açık bırakıldıysa sürdürülür.
+Future<void> _afterStart() async {
+  try {
+    await tracker.syncOfficial(await loadOfficialCorridors());
+  } catch (_) {
+    // Liste okunamazsa mevcut koridorlarla devam; elle yükleme düğmesi duruyor.
+  }
+  await tracker.resumeIfNeeded();
 }
 
 class KoridorApp extends StatelessWidget {

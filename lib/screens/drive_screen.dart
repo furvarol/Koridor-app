@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../live.dart';
 import '../main.dart';
@@ -127,6 +126,10 @@ class _CorridorView extends StatelessWidget {
         children: [
           Text(c.name, style: style.titleLarge),
           Text('Limit ${c.limitKmh} km/s', style: style.bodyMedium),
+          if (run.late)
+            Text('Giriş görülmedi; ortalama bulunduğun yerden itibaren.',
+                textAlign: TextAlign.center,
+                style: style.bodySmall?.copyWith(color: Colors.orangeAccent)),
           const SizedBox(height: 8),
           _EndBanner(name: c.endName, remainingM: t.remainingM),
           const Spacer(),
@@ -147,7 +150,7 @@ class _CorridorView extends StatelessWidget {
           LinearProgressIndicator(value: t.progress, minHeight: 8, color: color),
           const SizedBox(height: 8),
           Text(
-            '${_fmt(t.elapsed)}  •  ${(t.distanceM / 1000).toStringAsFixed(1)} / ${(run.lengthM / 1000).toStringAsFixed(1)} km',
+            '${_fmt(t.elapsed)}  •  ${(t.distanceM / 1000).toStringAsFixed(1)} / ${(run.totalM / 1000).toStringAsFixed(1)} km',
             style: style.bodySmall,
           ),
           for (final o in others)
@@ -313,13 +316,11 @@ class _Controls extends StatelessWidget {
             onPressed: () async {
               if (t.running) {
                 await t.stop();
-                WakelockPlus.disable();
               } else {
                 final err = await t.start();
                 if (err != null && context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
                 } else {
-                  WakelockPlus.enable();
                   // Canlı bildirim (durum çubuğu çipi) için izinler.
                   await Live.requestPermission();
                   if (await Live.canPromote() == false && context.mounted) {

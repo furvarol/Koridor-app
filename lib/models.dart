@@ -114,6 +114,8 @@ class Passage {
   final double distanceM;
   final int limitKmh;
   final double maxSpeedKmh;
+  /// Koridora ortasından girildi; ortalama yalnızca ölçülen kısım için.
+  final bool partial;
 
   Passage({
     required this.corridorId,
@@ -123,6 +125,7 @@ class Passage {
     required this.distanceM,
     required this.limitKmh,
     required this.maxSpeedKmh,
+    this.partial = false,
   });
 
   double get avgKmh {
@@ -140,6 +143,7 @@ class Passage {
         'distanceM': distanceM,
         'limitKmh': limitKmh,
         'maxSpeedKmh': maxSpeedKmh,
+        if (partial) 'partial': true,
       };
 
   factory Passage.fromJson(Map<String, dynamic> j) => Passage(
@@ -150,6 +154,7 @@ class Passage {
         distanceM: (j['distanceM'] as num).toDouble(),
         limitKmh: j['limitKmh'],
         maxSpeedKmh: (j['maxSpeedKmh'] as num).toDouble(),
+        partial: j['partial'] == true,
       );
 }
 
