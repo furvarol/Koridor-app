@@ -51,7 +51,7 @@ jobs:
         run: |
           mkdir -p koridor-verisi/ham
           python3 -I koridor-verisi/topla.py --k "${{ inputs.k || '8' }}" \
-            --mod ilce --oncelik "Diyarbakır,Batman" \
+            --mod ilce --oncelik "Siirt,Diyarbakır,Batman" \
             --durum koridor-verisi/ham/durum-ilce.json \
             --cikti koridor-verisi/turkiye.json 2>&1 | tee topla.log
           { echo '```'; tail -n 30 topla.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
