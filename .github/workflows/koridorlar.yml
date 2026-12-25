@@ -9,12 +9,6 @@ on:
         description: "Her il için sorgulanacak en yakın il sayısı"
         required: false
         default: "8"
-  # Betik değişince bu dalda kendiliğinden çalışır (workflow_dispatch
-  # yalnızca varsayılan daldaki iş akışları için tetiklenebiliyor).
-  push:
-    branches: ["claude/**"]
-    paths:
-      - .github/workflows/koridorlar.yml
 
 permissions:
   contents: write
