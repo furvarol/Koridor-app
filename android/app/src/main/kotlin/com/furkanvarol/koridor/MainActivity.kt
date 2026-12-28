@@ -1,11 +1,18 @@
 package com.furkanvarol.koridor
 
 import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
 
 /// Resim içinde resim (PiP): takip açıkken uygulamadan çıkınca hız küçük
@@ -13,6 +20,13 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var autoEnter = false
+
+    companion object {
+        const val EXTRA_START = "koridor.start"
+        /// Ekran şu an var mı (servis kapanırken motoru yok etmesin).
+        var attached = false
+            private set
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -30,33 +44,100 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        val live = LiveNotifier(this)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "koridor/live").setMethodCallHandler { call, result ->
-            when (call.method) {
-                "update" -> {
-                    live.update(
-                        call.argument<String>("title") ?: "",
-                        call.argument<String>("text") ?: "",
-                        call.argument<String>("chip") ?: "",
-                        (call.argument<Number>("color") ?: 0xFF4CAF50).toInt(),
-                        call.argument<Int>("progress") ?: 0,
+        Car.engine = flutterEngine
+        Car.attachChannels(flutterEngine, applicationContext)
+        LiveNotifier(applicationContext, this).attach(flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "koridor/carSettings")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "state" -> result.success(
+                        mapOf(
+                            "connect" to Car.canConnect(this),
+                            "background" to Car.canBackground(this),
+                            "battery" to Car.batteryOk(this),
+                            "devices" to Car.devices(this),
+                        )
                     )
-                    result.success(null)
+                    "select" -> {
+                        Car.select(this, call.argument<String>("address")!!, call.argument<Boolean>("on")!!)
+                        result.success(null)
+                    }
+                    "requestConnect" -> {
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            requestPermissions(arrayOf("android.permission.BLUETOOTH_CONNECT"), 7302)
+                        }
+                        result.success(null)
+                    }
+                    "requestBackground" -> {
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            requestPermissions(arrayOf("android.permission.ACCESS_BACKGROUND_LOCATION"), 7303)
+                        }
+                        result.success(null)
+                    }
+                    "requestBattery" -> {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        } catch (e: ActivityNotFoundException) {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                        result.success(null)
+                    }
+                    // "Araca bağlandın" bildirimine dokunularak mı açıldı.
+                    "takeStart" -> {
+                        result.success(intent?.getBooleanExtra(EXTRA_START, false) == true)
+                        intent?.removeExtra(EXTRA_START)
+                    }
+                    else -> result.notImplemented()
                 }
-                "clear" -> {
-                    live.clear()
-                    result.success(null)
-                }
-                "requestPermission" -> {
-                    live.requestPermission()
-                    result.success(null)
-                }
-                "canPromote" -> result.success(live.canPromote())
-                "openSettings" -> result.success(live.openSettings())
-                else -> result.notImplemented()
             }
+    }
+
+    // Takip araçla ekransız başladıysa aynı motora bağlan; ölçüm sürsün.
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        FlutterEngineCache.getInstance().get(Car.ENGINE_ID)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        attached = true
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        super.cleanUpFlutterEngine(flutterEngine)
+        if (CarService.instance != null && isShared(flutterEngine)) {
+            // Takip ekransız sürüyor: ekrana bağlı kanalları ekransız hallerine döndür.
+            for (ch in listOf("koridor/pip", "koridor/carSettings")) {
+                MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ch).setMethodCallHandler(null)
+            }
+            Car.attachChannels(flutterEngine, applicationContext)
+            return
+        }
+        // Takip bu motorda çalışır; motor kapanınca widget eski hızı göstermesin.
+        CorridorWidget.show(applicationContext, null)
+        if (Car.engine === flutterEngine) Car.engine = null
+        CarService.instance?.finish()
+    }
+
+    override fun onDestroy() {
+        val e = flutterEngine
+        super.onDestroy()
+        attached = false
+        if (e != null && isShared(e) && CarService.instance == null) {
+            FlutterEngineCache.getInstance().remove(Car.ENGINE_ID)
+            e.destroy()
         }
     }
+
+    private fun isShared(e: FlutterEngine) = FlutterEngineCache.getInstance().get(Car.ENGINE_ID) === e
 
     private fun isPipSupported(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_app" translatable="false">Koridor</string>
+    <string name="widget_label">Koridor: ortalama hız</string>
+    <string name="widget_description">Koridorda ortalama hızı, limiti ve sona kadar gidilebilecek en fazla hızı gösterir. Android Auto araç widget\'larını destekliyorsa orada da seçilebilir.</string>
+    <string name="widget_idle">Koridor bekleniyor</string>
+    <string name="widget_off">Takip kapalı</string>
+    <string name="widget_max">En fazla %1$d</string>
+    <string name="widget_slow_down">Yavaşla</string>
+    <string name="widget_remaining">kalan %1$s km</string>
+</resources>

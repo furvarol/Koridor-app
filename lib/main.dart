@@ -1,13 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'screens/corridors_screen.dart';
 import 'screens/drive_screen.dart';
+import 'car.dart';
+import 'home_widget.dart';
 import 'live.dart';
+import 'official.dart';
 import 'pip.dart';
 import 'screens/history_screen.dart';
 import 'screens/pip_view.dart';
 import 'tracker.dart';
+import 'ui.dart';
 
 final tracker = Tracker();
 
@@ -17,11 +22,47 @@ Future<void> main() async {
   await tracker.init();
   Pip.init();
   // Takip açıkken uygulamadan çıkınca hız PiP penceresinde görünsün.
+  var awake = false;
   tracker.addListener(() {
+    if (awake != tracker.running) {
+      awake = tracker.running;
+      _keepScreenOn();
+    }
     Pip.setAutoEnter(tracker.running);
     Live.sync(tracker); // durum çubuğu / canlı bildirim
+    HomeWidget.sync(tracker); // ana ekran / Android Auto widget'ı
+  });
+  // Takip ekransız (araçla) başlamış olabilir; ekran açılınca ona göre ayarla.
+  AppLifecycleListener(onResume: () {
+    _keepScreenOn();
+    Pip.resend(tracker.running);
+    Car.startIfTapped(tracker);
   });
   runApp(const KoridorApp());
+  _syncOfficial();
+  await Car.init(tracker);
+  // Ekran yokken kare çizilmez, bu yüzden araçla başlatmada buraya gelinmez.
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    await Car.startIfTapped(tracker);
+    await tracker.resumeIfNeeded();
+  });
+}
+
+Future<void> _keepScreenOn() async {
+  try {
+    await WakelockPlus.toggle(enable: tracker.running);
+  } catch (_) {
+    // Açık ekran yok.
+  }
+}
+
+/// Gömülü listedeki yeni resmi koridorlar açılışta kendiliğinden eklenir.
+Future<void> _syncOfficial() async {
+  try {
+    await tracker.syncOfficial(await loadOfficialCorridors());
+  } catch (_) {
+    // Liste okunamazsa mevcut koridorlarla devam; elle yükleme düğmesi duruyor.
+  }
 }
 
 class KoridorApp extends StatelessWidget {
@@ -32,11 +73,7 @@ class KoridorApp extends StatelessWidget {
     return MaterialApp(
       title: 'Koridor',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1E6FD9),
-        brightness: Brightness.dark,
-        useMaterial3: true,
-      ),
+      theme: K.theme(),
       home: const Home(),
     );
   }
@@ -67,8 +104,8 @@ class _HomeState extends State<Home> {
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.speed), label: 'Sürüş'),
-          NavigationDestination(icon: Icon(Icons.alt_route), label: 'Koridorlar'),
+          NavigationDestination(icon: Icon(Icons.speed_outlined), label: 'Sürüş'),
+          NavigationDestination(icon: Icon(Icons.add_road), label: 'Koridorlar'),
           NavigationDestination(icon: Icon(Icons.history), label: 'Geçmiş'),
         ],
       ),

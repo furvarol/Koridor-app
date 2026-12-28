@@ -16,6 +16,12 @@ class Pip {
     });
   }
 
+  /// Ekran yeniden açıldı: yerel taraf ayarı unutmuş olabilir.
+  static Future<void> resend(bool enabled) {
+    _autoEnter = !enabled;
+    return setAutoEnter(enabled);
+  }
+
   /// Açıkken uygulamadan çıkınca (ana ekran/geri hareketi) otomatik PiP'e geçer.
   static Future<void> setAutoEnter(bool enabled) async {
     if (_autoEnter == enabled) return;

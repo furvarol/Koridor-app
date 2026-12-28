@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import '../main.dart';
 import '../models.dart';
 import '../official.dart';
+import '../ui.dart';
 import 'corridors_screen.dart';
 
 /// Haritada gösterilen bir koridor ve listedeki durumu.
@@ -186,7 +187,7 @@ class _OverviewMapScreenState extends State<OverviewMapScreen> {
                         height: 22,
                         child: Container(
                           decoration: BoxDecoration(
-                            color: Colors.blueAccent,
+                            color: K.signBlue,
                             shape: BoxShape.circle,
                             border: Border.all(color: Colors.white, width: 3),
                             boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black54)],
@@ -198,10 +199,12 @@ class _OverviewMapScreenState extends State<OverviewMapScreen> {
                   const OsmAttribution(),
                 ],
               ),
-              const Positioned(left: 8, top: 8, child: _Legend()),
+              const Positioned(left: 12, right: 12, top: 8, child: _Legend()),
             ],
           ),
           floatingActionButton: FloatingActionButton(
+            backgroundColor: K.text,
+            foregroundColor: K.bg,
             tooltip: 'Konumuma git',
             onPressed: () {
               if (_me == null) {
@@ -221,68 +224,116 @@ class _OverviewMapScreenState extends State<OverviewMapScreen> {
 
   void _showInfo(MapCorridor m) {
     final c = m.corridor;
+    // Limit hızında koridoru geçme süresi (bundan kısa sürmesi limit aşımıdır).
+    final atLimit = Duration(seconds: (c.lengthM / (c.limitKmh / 3.6)).round());
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  _LimitSign(c.limitKmh, size: 44),
-                  const SizedBox(width: 12),
+                  LimitSign(c.limitKmh, size: 56, user: m.isUser),
+                  const SizedBox(width: 14),
                   Expanded(
-                    child: Text(c.name,
-                        style: Theme.of(ctx).textTheme.titleMedium,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(c.name,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: K.num(24).copyWith(height: 1.1)),
+                        const SizedBox(height: 4),
+                        Text(
+                          m.isUser
+                              ? 'Senin eklediğin koridor'
+                              : m.corrected
+                                  ? 'Resmi koridor, tabelalara göre düzelttin'
+                                  : m.inList
+                                      ? 'Resmi koridor, listende'
+                                      : 'Resmi koridor, listende yok (takipte uyarı vermez)',
+                          style: K.small,
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Text('${(c.lengthM / 1000).toStringAsFixed(1)} km • limit ${c.limitKmh} km/s'),
-              Text(
-                m.isUser
-                    ? 'Senin eklediğin koridor'
-                    : m.corrected
-                        ? 'Resmi koridor, tabelalara göre düzelttin'
-                        : m.inList
-                            ? 'Resmi koridor, listende'
-                            : 'Resmi koridor, listende yok (takipte uyarı vermez)',
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 14),
               Row(
                 children: [
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => CorridorMapScreen(c)),
-                      );
-                    },
-                    icon: const Icon(Icons.zoom_in),
-                    label: const Text('Yakından gör'),
-                  ),
-                  if (!m.inList)
-                    TextButton.icon(
-                      onPressed: () async {
+                  Expanded(child: _SheetStat('Uzunluk', '${trNum(c.lengthM / 1000)} km')),
+                  const SizedBox(width: 8),
+                  Expanded(child: _SheetStat('Limitte süre', fmtDuration(atLimit))),
+                  const SizedBox(width: 8),
+                  Expanded(child: _SheetStat('Yön', bearingName(c.startBearing))),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(backgroundColor: Colors.transparent),
+                      onPressed: () {
                         Navigator.pop(ctx);
-                        final n = await tracker.importCorridors([c]);
-                        _toast(n > 0 ? 'Listene eklendi: ${c.name}' : 'Zaten listende.');
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => CorridorMapScreen(c)),
+                        );
                       },
-                      icon: const Icon(Icons.add),
-                      label: const Text('Listeme ekle'),
+                      child: const Text('Yakından gör'),
                     ),
+                  ),
+                  if (!m.inList) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          final n = await tracker.importCorridors([c]);
+                          _toast(n > 0 ? 'Listene eklendi: ${c.name}' : 'Zaten listende.');
+                        },
+                        child: const Text('Listeme ekle'),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SheetStat extends StatelessWidget {
+  final String label;
+  final String value;
+  const _SheetStat(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    return KCard(
+      color: K.surface2,
+      radius: 14,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12, color: K.muted)),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, maxLines: 1, style: K.num(22)),
+          ),
+        ],
       ),
     );
   }
@@ -342,7 +393,7 @@ class _LimitLabels extends StatelessWidget {
           onTap: () => onTap(m),
           child: Opacity(
             opacity: m.inList ? 1 : 0.6,
-            child: Center(child: _LimitSign(m.corridor.limitKmh, size: size, user: m.isUser)),
+            child: Center(child: LimitSign(m.corridor.limitKmh, size: size, user: m.isUser, shadow: true)),
           ),
         ),
       ));
@@ -351,71 +402,50 @@ class _LimitLabels extends StatelessWidget {
   }
 }
 
-/// Hız sınırı tabelası: beyaz zemin, renkli çerçeve, içinde limit.
-/// Kullanıcının kendi eklediği koridorlarda çerçeve mavidir.
-class _LimitSign extends StatelessWidget {
-  final int kmh;
-  final double size;
-  final bool user;
-  const _LimitSign(this.kmh, {required this.size, this.user = false});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: user ? Colors.blueAccent : const Color(0xFFD32F2F),
-          width: size * 0.12,
-        ),
-        boxShadow: const [BoxShadow(blurRadius: 3, color: Colors.black45)],
-      ),
-      child: FittedBox(
-        child: Padding(
-          padding: const EdgeInsets.all(2),
-          child: Text(
-            '$kmh',
-            style: const TextStyle(
-              color: Colors.black,
-              fontWeight: FontWeight.bold,
-              fontSize: 16,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _Legend extends StatelessWidget {
   const _Legend();
 
   @override
   Widget build(BuildContext context) {
-    final small = Theme.of(context).textTheme.labelSmall;
-    return Card(
-      color: Colors.black.withValues(alpha: 0.7),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (kmh, label) in _legend)
-              Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(width: 18, height: 4, color: limitColor(kmh)),
-                const SizedBox(width: 6),
-                Text('$label km/s', style: small),
-              ]),
-            const SizedBox(height: 2),
-            Text('- - - senin eklediğin', style: small),
-            Text('soluk: listende yok', style: small),
-          ],
-        ),
+    const small = TextStyle(fontSize: 12, color: K.soft);
+    return KCard(
+      color: K.surface.withValues(alpha: 0.94),
+      radius: 14,
+      border: K.line,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              for (final (kmh, label) in _legend)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Column(
+                      children: [
+                        Container(
+                          height: 5,
+                          decoration: BoxDecoration(
+                              color: limitColor(kmh), borderRadius: BorderRadius.circular(3)),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(label, style: small, maxLines: 1),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('km/s · kesik: senin eklediğin', style: TextStyle(fontSize: 12, color: K.muted)),
+              Text('soluk: listende yok', style: TextStyle(fontSize: 12, color: K.muted)),
+            ],
+          ),
+        ],
       ),
     );
   }
