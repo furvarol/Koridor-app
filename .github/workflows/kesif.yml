@@ -4,9 +4,6 @@ name: Bakanlık sayfasını incele
 # tüm koridorları veren başka bir uç nokta olup olmadığını görmek için.
 on:
   workflow_dispatch:
-  push:
-    branches: ["claude/**"]
-    paths: [.github/workflows/kesif.yml]
 
 jobs:
   kesif:
